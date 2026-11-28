@@ -6,5 +6,6 @@
 | AnimeDiffusion (TVCG 2024) † | 44.19 | nan        |       nan   |    nan      |  nan      |
 | flow                         | 36.87 |   0.006422 |       267.4 |      0.1157 |    0.8731 |
 | controlnet                   | 57.91 |   0.03066  |       252.5 |      0.2726 |    0.8754 |
+| controlnet_lora              | 59.06 |   0.03395  |       214.5 |      0.2111 |    0.8722 |
 
 † reported in AnimeDiffusion (Cao et al., TVCG 2024), Table 1.
