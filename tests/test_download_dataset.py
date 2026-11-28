@@ -5,7 +5,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import pytest
+
 path = Path(__file__).resolve().parents[1]/'scripts/download_dataset.py'
+if not path.is_file():  # git-ignored (holds a local token), so it is missing in clones and on Kaggle
+    pytest.skip('scripts/download_dataset.py is not in this checkout', allow_module_level=True)
 spec = importlib.util.spec_from_file_location('download_dataset', path)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
