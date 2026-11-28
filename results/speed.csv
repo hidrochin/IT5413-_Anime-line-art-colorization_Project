@@ -25,3 +25,7 @@ controlnet_ip0.2,10,20,2.49497,Tesla T4
 controlnet_ip1.0,10,20,2.49466,Tesla T4
 controlnet_ip0.4,10,20,2.49745,Tesla T4
 controlnet_ip0.8,10,20,2.49533,Tesla T4
+gan,1,1,0.00632,Tesla T4
+gan,1,1,0.00538,Tesla T4
+gan,1,1,0.00558,Tesla T4
+gan_nodrop,1,1,0.00549,Tesla T4
