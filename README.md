@@ -4,15 +4,20 @@ A controlled comparison of a GAN, a diffusion-type model trained from scratch, a
 diffusion model on the same task, data, and metrics: given a line-art sketch and a color reference
 image of the same character, color the sketch so it matches the reference.
 
-**Status (27 Oct 2026):** after checkpoint 1. Setup, Model C (SD1.5 + ControlNet + IP-Adapter),
-the shared evaluation suite, tuning/LoRA scripts, plots, the user-study tooling and all shared
-infrastructure (data loader, splits/pairs, sketch clean-up, checkpointing, `sample.py`, latent cache)
-are written and unit-tested (`uv run pytest -q`), and the data pipeline was checked on a small local
-sample of the dataset. **The full dataset, splits and pair files are ready on Kaggle** (see
-[Using the dataset](#using-the-dataset)). Models A and B are still to do; no model has run with real
-weights yet, so there are no results yet. See [`Reference-Based Anime Line-Art Colorization.md`](<Reference-Based Anime Line-Art Colorization.md>)
-for the full design document — task definition, dataset, model architectures, evaluation plan, task
-assignment, and timeline.
+**Status (28 Nov 2026):** all three models are trained (or tuned) and run on Kaggle T4 GPUs, and their test
+outputs are scored by the shared `scripts/evaluate.py` in all three test modes (5 seeds each):
+
+- **Model A** (GAN): 60,000 training steps; plus a no-dropout ablation (`gan_nodrop`).
+- **Model B** (flow matching): 120k training steps; sweeps over sampling steps (RQ2) and CFG weight (RQ1).
+- **Model C** (SD1.5 + ControlNet + IP-Adapter): tuned on val, zero-shot and with a rank-8 LoRA; IP-Adapter scale
+  sweep (RQ1).
+
+Result tables: [`results/table_self_ref.md`](results/table_self_ref.md),
+[`table_cross_ref.md`](results/table_cross_ref.md), [`table_shuffled_ref.md`](results/table_shuffled_ref.md);
+diversity vs fidelity plot: [`results/figures/diversity_fidelity.png`](results/figures/diversity_fidelity.png).
+Still open: Model C's steps sweep (RQ2), the user study, and ablations. See
+[`Reference-Based Anime Line-Art Colorization.md`](<Reference-Based Anime Line-Art Colorization.md>) for the full
+design document — task definition, dataset, model architectures, evaluation plan, task assignment, and timeline.
 
 ## Using the dataset
 
@@ -66,7 +71,7 @@ do not have it yet). When it arrives the splits are remade once with `--test-ids
 ```python
 import glob, os
 
-!git clone -q -b feat/nhpthinh https://github.com/hidrochin/IT5413-_Anime-line-art-colorization_Project.git /kaggle/working/repo
+!git clone -q -b main https://github.com/hidrochin/IT5413-_Anime-line-art-colorization_Project.git /kaggle/working/repo
 %cd /kaggle/working/repo
 !pip install -q -r requirements.txt
 
@@ -79,8 +84,8 @@ os.environ["ANIME_SPLITS_DIR"] = os.path.join(os.path.dirname(TAR), "splits")
 
 Set the two environment variables **before** importing anything from `src`: the loader reads them at
 import time. They are also passed on to `!python -m scripts.…` commands run from the same notebook.
-`ANIME_SPLITS_DIR` points at the splits in the attached output; once `splits/` is committed to the repo
-you can drop that line and the committed copy (the same files) is used.
+`ANIME_SPLITS_DIR` points at the splits in the attached output. The same files are committed in `splits/`,
+which is used when the variable is not set.
 
 ### Loading samples
 
@@ -112,79 +117,66 @@ uses fake data and downloads nothing.
 | | |
 | --- | --- |
 | Task | Line-art sketch + color reference → colored anime face |
-| Data | Selected: [AnimeFaceColorization (Hugging Face)](https://huggingface.co/datasets/ComputerVisionAnimeProject/AnimeFaceColorization), resized to 256×256; fixed source-group train/val/test split |
+| Data | [AnimeFaceColorization (Hugging Face mirror)](https://huggingface.co/datasets/ComputerVisionAnimeProject/AnimeFaceColorization), 256×256; the committed splits in `splits/` (see [Using the dataset](#using-the-dataset)) |
 | Model A | Reference-conditioned pix2pix GAN, trained from scratch |
 | Model B | Latent flow-matching model with DINOv2 reference cross-attention, trained from scratch |
 | Model C | Stable Diffusion 1.5 + ControlNet (line-art) + IP-Adapter, pretrained, zero-shot / optional LoRA |
 | Main question | Do diffusion-type models trade fidelity for diversity better than a GAN? |
-| Compute | Free Kaggle GPUs (T4/P100), 3 team members |
+| Compute | Free Kaggle T4 GPUs, 3 team members |
 
-## Model A: Kaggle notebook
+## Running the models on Kaggle
 
-Open [`notebooks/model_a_reference_pix2pix_kaggle.ipynb`](notebooks/model_a_reference_pix2pix_kaggle.ipynb)
-in Kaggle and attach the paired dataset with **Add Input**. Set `DATA_ROOT` to
-the directory containing `sketch/` and `reference/`, or directly to
-`AnimeFaceColorization_paired.zip`. ZIP input is extracted once into Kaggle working
-storage and reused in the current session.
+Each model has one entry notebook. All of them clone this repo, attach the data notebook's output as shown above,
+train with the shared loader on the committed splits, write test outputs with `scripts/sample.py` and score them
+with `scripts/evaluate.py`.
 
-The notebook reads attached data only. It contains no Hugging Face dataset download,
-token, login, or Secrets configuration. Internet is needed initially for pretrained
-VGG19/LPIPS weights if they are not already cached.
+| Notebook | Model | Main steps |
+| --- | --- | --- |
+| [`notebooks/data_kaggle.ipynb`](notebooks/data_kaggle.ipynb) | – | Download the mirror once, make splits + pair files + previews (CPU) |
+| [`notebooks/gan_kaggle.ipynb`](notebooks/gan_kaggle.ipynb) | A | Smoke run → `scripts/train_gan.py` (`configs/gan.yaml`) → sample with dropout on, plus the `gan_nodrop` ablation |
+| [`notebooks/flow_kaggle.ipynb`](notebooks/flow_kaggle.ipynb) | B | Latent cache + VAE ceiling → `scripts/train_flow.py` (`configs/flow.yaml`) → sample, steps sweep, CFG-weight sweep |
+| [`notebooks/controlnet_kaggle.ipynb`](notebooks/controlnet_kaggle.ipynb) | C | Reference check → tuning on val → sample; LoRA training (`scripts/train_lora.py`); IP-Adapter scale sweep |
 
-Defaults train on 1,000 pairs for two epochs and export eight inputs with five seeds.
-After inspecting images/losses, use a new `RUN_NAME`, `TRAIN_LIMIT=None`, and
-`EPOCHS=30` for full training. Checkpoints support resuming between Kaggle sessions.
+How a notebook is used:
 
-The loader skips unpaired files and exports `splits/data_summary.json` plus shared
-manifest/split files. The approximately 80/10/10 split keeps source-image variants
-together. These are splits of the selected paired subset, not the official
-AnimeDiffusion benchmark. Notebook cells include Vietnamese explanations for the
-U-Net/PatchGAN, TPS references, losses, training, sampling and PNG-based evaluation.
+- The first code cell has `RUN_*` switches; each Kaggle session turns on only the steps it needs.
+- Long jobs run over several sessions. To continue, attach the notebook's own previous version as an input:
+  training resumes from its checkpoints, and existing `outputs/` and `results/` are copied in. Every step
+  skips work whose files already exist.
+- Only runs with a complete set of PNGs (every test id × 5 seeds) are scored. Copy the new
+  `results/*.csv` (and a few sample grids) into the repo and commit them. Never commit checkpoints or
+  generated images.
 
-For downloading locally to `D:\AnimeFaceColorization`, run
-`python scripts/download_dataset.py` in an environment with `huggingface_hub`
-and `tqdm`. The local script uses its `HF_TOKEN` constant, validates it, then lists and downloads
-`sketch/` and `reference/` separately instead of scanning the whole repository root.
-It reuses the same local download cache when restarted. Windows must permit
-writing to the destination (use an Administrator PowerShell if required).
-The local downloader is excluded from Git because it contains a hardcoded credential.
+The same scripts run locally from the repo root as `python -m scripts.<name>` (each has `--help`).
 
-To package the selected pairs for Kaggle and remove unused local files, stop any
-active download and run `python scripts/package_paired_dataset.py` with write
-permission to `D:\AnimeFaceColorization`. It creates
-`D:\AnimeFaceColorization\AnimeFaceColorization_paired.zip`, verifies its file list,
-sizes and CRC, then deletes unmatched images and the `.cache` download directory.
-Matched raw images and README remain available. No source files are deleted if
-ZIP verification fails or the source changes during packaging.
-
-## Planned repository structure
-
-Apart from the Model A notebook, this is the target layout as it gets built out (see Section 10 of the design doc):
+## Repository structure
 
 ```text
 .
 ├── README.md
-├── requirements.txt
-├── configs/                  # gan.yaml, flow.yaml, controlnet.yaml
-├── splits/                   # train.txt, val.txt, test.txt, cross_ref_pairs.csv
+├── pyproject.toml, uv.lock     # local environment (uv sync)
+├── requirements.txt            # Kaggle environment (leaves torch/torchvision to Kaggle)
+├── configs/                    # gan.yaml, flow.yaml, controlnet.yaml
+├── splits/                     # train/val/test/test_cross.txt, cross_ref_pairs.csv, shuffled_ref_pairs.csv
 ├── src/
-│   ├── data/                 # Dataset class, reference warping
+│   ├── data/                   # build_dataset, TPS warp, sketch clean-up
 │   ├── models/
-│   │   ├── gan/              # Model A
-│   │   ├── flow/             # Model B
-│   │   └── controlnet/       # Model C
-│   ├── colorizer.py          # shared Colorizer interface
-│   └── utils/                # checkpointing, logging, seeding
+│   │   ├── gan/                # Model A
+│   │   ├── flow/               # Model B
+│   │   └── controlnet/         # Model C
+│   ├── metrics/                # pixel, LPIPS/diversity, edge-F1, Lab/CLIP, FID/KID/FD-DINOv2
+│   ├── colorizer.py            # shared Colorizer interface
+│   └── utils/                  # checkpointing, EMA, logging, seeding, VAE
 ├── scripts/
-│   ├── cache_latents.py
-│   ├── train_gan.py
-│   ├── train_flow.py
-│   ├── tune_controlnet.py
-│   ├── sample.py              # writes outputs/<model>/<mode>/...
-│   └── evaluate.py            # all metrics -> results/*.csv
-├── notebooks/                 # Kaggle entry notebooks, one per model
-├── results/                   # CSV tables and figures (committed)
-└── outputs/                   # generated images (not committed)
+│   ├── make_splits.py, make_pairs.py, preview_dataset.py
+│   ├── train_gan.py, cache_latents.py, train_flow.py, tune_controlnet.py, train_lora.py
+│   ├── sample.py               # writes outputs/<model>/<mode>/<id>_s<seed>.png + results/speed.csv
+│   ├── evaluate.py             # all metrics -> results/<model>_<mode>.csv
+│   └── make_results_table.py, plot_*.py, build_user_study.py, analyze_user_study.py
+├── notebooks/                  # Kaggle entry notebooks (data + one per model)
+├── tests/                      # unit tests with fake data (uv run pytest -q)
+├── results/                    # CSV tables and figures (committed)
+└── outputs/                    # generated images (not committed)
 ```
 
 ## Team
