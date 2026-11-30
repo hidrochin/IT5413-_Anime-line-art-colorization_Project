@@ -1,0 +1,39 @@
+# Model A+ (improved): Dual-encoder pix2pix GAN with SCFT cross-attention at 16x16,
+# Spectral Normalization on PatchGAN D, EMA on G, and rebalanced L1/VGG perceptual losses.
+name: gan_scft
+
+model:
+  checkpoint: checkpoints/gan_scft/gan_best.pt
+  test_dropout: true
+  dtype: float32
+  device: cuda
+
+arch:
+  ngf: 64
+  ndf: 64
+  num_downs: 8
+  n_layers_d: 3
+  dropout: 0.5
+  use_scft: true
+  spectral_norm: true
+
+train:
+  output_dir: checkpoints/gan_scft
+  batch_size: 16
+  learning_rate: 2.0e-4
+  betas: [0.5, 0.999]
+  max_steps: 60000
+  lr_decay_start: 30000
+  lambda_l1: 50.0
+  lambda_vgg: 15.0
+  ema_decay: 0.999
+  gpu_warp: true
+  reference_aug: true
+  amp: true
+  num_workers: 4
+  seed: 0
+  log_every: 100
+  val_every: 2000
+  num_val: 200
+  val_batch: 16
+  ckpt_every_min: 30
