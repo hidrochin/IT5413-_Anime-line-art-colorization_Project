@@ -7,7 +7,7 @@ image of the same character, color the sketch so it matches the reference.
 **Status (28 Nov 2026):** all three models are trained (or tuned) and run on Kaggle T4 GPUs, and their test
 outputs are scored by the shared `scripts/evaluate.py` in all three test modes (5 seeds each):
 
-- **Model A** (GAN): 60,000 training steps; plus a no-dropout ablation (`gan_nodrop`).
+- **Model A** (GAN): 60,000 training steps (`gan`), no-dropout ablation (`gan_nodrop`), and an improved SCFT cross-attention + SpectralNorm + EMA variant (`gan_scft`, see [`docs/model_a_progress.md`](docs/model_a_progress.md)).
 - **Model B** (flow matching): 120k training steps; sweeps over sampling steps (RQ2) and CFG weight (RQ1).
 - **Model C** (SD1.5 + ControlNet + IP-Adapter): tuned on val, zero-shot and with a rank-8 LoRA; IP-Adapter scale
   sweep (RQ1).
@@ -133,7 +133,7 @@ with `scripts/evaluate.py`.
 | Notebook | Model | Main steps |
 | --- | --- | --- |
 | [`notebooks/data_kaggle.ipynb`](notebooks/data_kaggle.ipynb) | – | Download the mirror once, make splits + pair files + previews (CPU) |
-| [`notebooks/gan_kaggle.ipynb`](notebooks/gan_kaggle.ipynb) | A | Smoke run → `scripts/train_gan.py` (`configs/gan.yaml`) → sample with dropout on, plus the `gan_nodrop` ablation |
+| [`notebooks/gan_kaggle.ipynb`](notebooks/gan_kaggle.ipynb) | A | Smoke run → `scripts/train_gan.py` (`configs/gan.yaml`, `configs/gan_scft.yaml`) → sample with dropout on, plus the `gan_nodrop` ablation |
 | [`notebooks/flow_kaggle.ipynb`](notebooks/flow_kaggle.ipynb) | B | Latent cache + VAE ceiling → `scripts/train_flow.py` (`configs/flow.yaml`) → sample, steps sweep, CFG-weight sweep |
 | [`notebooks/controlnet_kaggle.ipynb`](notebooks/controlnet_kaggle.ipynb) | C | Reference check → tuning on val → sample; LoRA training (`scripts/train_lora.py`); IP-Adapter scale sweep |
 

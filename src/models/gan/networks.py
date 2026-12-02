@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor, nn
 
 SKETCH_CHANNELS = 1
@@ -29,6 +30,8 @@ class GanNetConfig:
     num_downs: int = 8     # 256 -> 1x1 bottleneck
     n_layers_d: int = 3    # 3 -> 70x70 receptive field
     dropout: float = 0.5
+    use_scft: bool = False       # dual sketch/ref encoders + SCFT cross-attention at 16x16
+    spectral_norm: bool = False  # apply spectral normalization to PatchDiscriminator convs
 
     @classmethod
     def from_dict(cls, d: dict) -> "GanNetConfig":
@@ -115,20 +118,103 @@ class UnetGenerator(nn.Module):
         return self.model(torch.cat([sketch, reference], 1))
 
 
+class SCFTAttention(nn.Module):
+    """Multi-head cross-attention aligning reference features to sketch spatial positions (SCFT-style)."""
+
+    def __init__(self, channels: int, heads: int = 4):
+        super().__init__()
+        self.heads = heads
+        self.q = nn.Conv2d(channels, channels, 1, bias=False)
+        self.k = nn.Conv2d(channels, channels, 1, bias=False)
+        self.v = nn.Conv2d(channels, channels, 1, bias=False)
+        self.proj = nn.Conv2d(channels, channels, 1, bias=False)
+        self.norm = nn.BatchNorm2d(channels)
+
+    def forward(self, f_s: Tensor, f_r: Tensor) -> Tensor:
+        b, c, h, w = f_s.shape
+        d = c // self.heads
+        q = self.q(f_s).view(b, self.heads, d, h * w).transpose(2, 3)
+        k = self.k(f_r).view(b, self.heads, d, h * w).transpose(2, 3)
+        v = self.v(f_r).view(b, self.heads, d, h * w).transpose(2, 3)
+        attn = F.scaled_dot_product_attention(q, k, v)
+        out = attn.transpose(2, 3).contiguous().view(b, c, h, w)
+        return self.norm(f_s + self.proj(out))
+
+
+def _down_block(in_c: int, out_c: int, norm: bool = True) -> nn.Sequential:
+    layers: list[nn.Module] = [nn.Conv2d(in_c, out_c, 4, 2, 1, bias=not norm)]
+    if norm:
+        layers.append(nn.BatchNorm2d(out_c))
+    layers.append(nn.LeakyReLU(0.2, True))
+    return nn.Sequential(*layers)
+
+
+def _up_block(in_c: int, out_c: int, outermost: bool = False) -> nn.Sequential:
+    if outermost:
+        return nn.Sequential(nn.ReLU(True), nn.ConvTranspose2d(in_c, out_c, 4, 2, 1), nn.Tanh())
+    return nn.Sequential(nn.ReLU(True), nn.ConvTranspose2d(in_c, out_c, 4, 2, 1, bias=False), nn.BatchNorm2d(out_c))
+
+
+class SCFTUnetGenerator(nn.Module):
+    """Dual-encoder U-Net with SCFT cross-attention at 16x16 for pose-invariant reference colorization."""
+
+    def __init__(self, cfg: GanNetConfig):
+        super().__init__()
+        ngf = cfg.ngf
+        self.s_down1 = _down_block(SKETCH_CHANNELS, ngf, norm=False)
+        self.s_down2 = _down_block(ngf, ngf * 2)
+        self.s_down3 = _down_block(ngf * 2, ngf * 4)
+        self.s_down4 = _down_block(ngf * 4, ngf * 8)
+
+        self.r_down1 = _down_block(IMAGE_CHANNELS, ngf, norm=False)
+        self.r_down2 = _down_block(ngf, ngf * 2)
+        self.r_down3 = _down_block(ngf * 2, ngf * 4)
+        self.r_down4 = _down_block(ngf * 4, ngf * 8)
+
+        self.scft = SCFTAttention(ngf * 8, heads=max(1, min(8, (ngf * 8) // 64)))
+
+        # Inner 4 levels (16 -> 8 -> 4 -> 2 -> 1 -> 2 -> 4 -> 8 -> 16) with SeededDropout in 3 decoders.
+        inner = UnetSkipBlock(ngf * 8, ngf * 8, innermost=True)
+        for _ in range(max(1, cfg.num_downs - 5)):
+            inner = UnetSkipBlock(ngf * 8, ngf * 8, submodule=inner, dropout=cfg.dropout)
+        self.inner = inner
+
+        # Outer 4 decoder levels (16 -> 32 -> 64 -> 128 -> 256) with sketch skip connections.
+        self.up4 = _up_block(ngf * 16, ngf * 4)
+        self.up3 = _up_block(ngf * 8, ngf * 2)
+        self.up2 = _up_block(ngf * 4, ngf)
+        self.up1 = _up_block(ngf * 2, IMAGE_CHANNELS, outermost=True)
+
+    def forward(self, sketch: Tensor, reference: Tensor) -> Tensor:
+        s1 = self.s_down1(sketch)
+        s2 = self.s_down2(s1)
+        s3 = self.s_down3(s2)
+        s4 = self.s_down4(s3)
+
+        r4 = self.r_down4(self.r_down3(self.r_down2(self.r_down1(reference))))
+        fused = self.scft(s4, r4)
+        h = self.inner(fused)
+        h = self.up4(h)
+        h = self.up3(torch.cat([h, s3], 1))
+        h = self.up2(torch.cat([h, s2], 1))
+        return self.up1(torch.cat([h, s1], 1))
+
+
 class PatchDiscriminator(nn.Module):
     """70x70 PatchGAN on [S; Y]: one raw score per patch (LSGAN, so no sigmoid)."""
 
     def __init__(self, cfg: GanNetConfig):
         super().__init__()
         ndf = cfg.ndf
-        layers = [nn.Conv2d(SKETCH_CHANNELS + IMAGE_CHANNELS, ndf, 4, 2, 1), nn.LeakyReLU(0.2, True)]
+        sn = nn.utils.spectral_norm if cfg.spectral_norm else (lambda m: m)
+        layers = [sn(nn.Conv2d(SKETCH_CHANNELS + IMAGE_CHANNELS, ndf, 4, 2, 1)), nn.LeakyReLU(0.2, True)]
         mult = 1
         for n in range(1, cfg.n_layers_d + 1):
             prev, mult = mult, min(2**n, 8)
             stride = 2 if n < cfg.n_layers_d else 1
-            layers += [nn.Conv2d(ndf * prev, ndf * mult, 4, stride, 1, bias=False), nn.BatchNorm2d(ndf * mult),
+            layers += [sn(nn.Conv2d(ndf * prev, ndf * mult, 4, stride, 1, bias=False)), nn.BatchNorm2d(ndf * mult),
                        nn.LeakyReLU(0.2, True)]
-        layers.append(nn.Conv2d(ndf * mult, 1, 4, 1, 1))
+        layers.append(sn(nn.Conv2d(ndf * mult, 1, 4, 1, 1)))
         self.model = nn.Sequential(*layers)
 
     def forward(self, sketch: Tensor, image: Tensor) -> Tensor:
@@ -148,8 +234,8 @@ def init_weights(net: nn.Module, gain: float = 0.02) -> nn.Module:
     return net
 
 
-def build_generator(cfg: GanNetConfig) -> UnetGenerator:
-    return init_weights(UnetGenerator(cfg))
+def build_generator(cfg: GanNetConfig) -> nn.Module:
+    return init_weights(SCFTUnetGenerator(cfg) if cfg.use_scft else UnetGenerator(cfg))
 
 
 def build_discriminator(cfg: GanNetConfig) -> PatchDiscriminator:

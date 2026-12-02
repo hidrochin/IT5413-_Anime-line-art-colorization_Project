@@ -29,3 +29,6 @@ gan,1,1,0.00632,Tesla T4
 gan,1,1,0.00538,Tesla T4
 gan,1,1,0.00558,Tesla T4
 gan_nodrop,1,1,0.00549,Tesla T4
+gan_scft,1,1,0.0078,Tesla T4
+gan_scft,1,1,0.00743,Tesla T4
+gan_scft,1,1,0.00801,Tesla T4

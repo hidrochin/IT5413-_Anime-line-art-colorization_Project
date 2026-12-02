@@ -124,3 +124,24 @@ def test_train_cpu_warp_and_no_warp_paths(tmp_path, monkeypatch):
         out = write_config(tmp_path, run, max_steps=1, **train)
         run_train(monkeypatch, tmp_path)
         assert (out / "gan_G.pt").exists()
+
+
+def test_scft_spectral_norm_and_ema(tmp_path, monkeypatch):
+    arch = GanNetConfig.from_dict({**TINY, "use_scft": True, "spectral_norm": True})
+    g, d = build_generator(arch), build_discriminator(arch)
+    s, r = torch.zeros(2, 1, 256, 256), torch.rand(2, 3, 256, 256) * 2 - 1
+    assert g(s, r).shape == (2, 3, 256, 256)
+    assert d(s, r).shape == (2, 1, 30, 30)
+
+    out = tmp_path / "scft_run"
+    (tmp_path / "gan.yaml").write_text(yaml.safe_dump({
+        "name": "gan_scft", "arch": {**TINY, "use_scft": True, "spectral_norm": True},
+        "train": {"output_dir": str(out), "batch_size": 2, "max_steps": 2, "lr_decay_start": 1, "num_workers": 0,
+                  "log_every": 1, "val_every": 2, "num_val": 2, "val_batch": 2, "ema_decay": 0.99},
+    }))
+    run_train(monkeypatch, tmp_path)
+    run_train(monkeypatch, tmp_path, "--max-steps", "3")
+    colorizer = GanColorizer(GanConfig(checkpoint=str(out / "gan_best.pt"), device="cpu"))
+    y1 = colorizer.colorize(s[:1], r[:1], seed=1)
+    y2 = colorizer.colorize(s[:1], r[:1], seed=2)
+    assert y1.shape == (1, 3, 256, 256) and not torch.equal(y1, y2)

@@ -42,6 +42,7 @@ from src.models.gan.colorizer import dropout_generators
 from src.models.gan.losses import VGGPerceptualLoss, lsgan_d_loss, lsgan_g_loss
 from src.models.gan.networks import GanNetConfig, build_discriminator, build_generator, num_params, seeded_dropout
 from src.utils.checkpoint import CheckpointManager, EpochSampler
+from src.utils.ema import EMA
 from src.utils.image_io import save_png
 from src.utils.logging import CSVLogger
 from src.utils.registry import DEFAULT_DATASET, load_object
@@ -56,6 +57,7 @@ DEFAULTS = {
     "lr_decay_start": 30000,
     "lambda_l1": 100.0,
     "lambda_vgg": 10.0,
+    "ema_decay": 0.0,        # > 0 (e.g. 0.999) keeps an EMA copy of G for val and export
     "gpu_warp": True,        # False: use the shared CPU warp from the Dataset's train mode (slow on Kaggle)
     "reference_aug": True,   # False = ablation "no warp": the reference is the ground truth itself
     "amp": True,
@@ -174,9 +176,13 @@ def main() -> None:
     opt_d = torch.optim.Adam(net_d.parameters(), lr=tcfg["learning_rate"], betas=tuple(tcfg["betas"]))
     scaler_g = torch.amp.GradScaler("cuda", enabled=use_amp)
     scaler_d = torch.amp.GradScaler("cuda", enabled=use_amp)
+    ema = EMA(net_g, decay=tcfg["ema_decay"]) if tcfg["ema_decay"] > 0 else None
 
     ckpt = CheckpointManager(out_dir / "checkpoints", every_minutes=tcfg["ckpt_every_min"], init_from=args.init_from)
-    state = ckpt.load_latest(G=net_g, D=net_d, opt_g=opt_g, opt_d=opt_d, scaler_g=scaler_g, scaler_d=scaler_d)
+    ckpt_objs = dict(G=net_g, D=net_d, opt_g=opt_g, opt_d=opt_d, scaler_g=scaler_g, scaler_d=scaler_d)
+    if ema is not None:
+        ckpt_objs["ema"] = ema
+    state = ckpt.load_latest(**ckpt_objs)
     build_dataset = load_object(args.dataset)
     base = build_dataset("train", "train")
     if args.limit is not None:
@@ -195,8 +201,7 @@ def main() -> None:
     log = CSVLogger(out_dir / "log.csv")
 
     def save() -> None:
-        ckpt.save(step, G=net_g, D=net_d, opt_g=opt_g, opt_d=opt_d, scaler_g=scaler_g, scaler_d=scaler_d,
-                  arch=arch.to_dict(), data=sampler.position(), best=best)
+        ckpt.save(step, **ckpt_objs, arch=arch.to_dict(), data=sampler.position(), best=best)
 
     bs = tcfg["batch_size"]
     if len(dataset) < bs:
@@ -249,6 +254,8 @@ def main() -> None:
             scaler_g.scale(loss_g).backward()
             scaler_g.step(opt_g)
             scaler_g.update()
+            if ema is not None:
+                ema.update(net_g)
 
             step += 1
             sampler.advance(bs)
@@ -260,11 +267,12 @@ def main() -> None:
                 it_s = (step - steps_last) / max(now - t_last, 1e-9)
                 scores = {"val_l1": math.nan, "val_lpips": math.nan}
                 if step % tcfg["val_every"] == 0 or step == max_steps:
-                    scores = val.scores(net_g)
-                    val.grid(net_g, out_dir / "samples" / f"step_{step:08d}.png")
+                    eval_g = ema.model if ema is not None else net_g
+                    scores = val.scores(eval_g)
+                    val.grid(eval_g, out_dir / "samples" / f"step_{step:08d}.png")
                     if scores["val_lpips"] < best["val_lpips"]:
                         best = {"val_lpips": scores["val_lpips"], "step": step}
-                        export(net_g, arch, step, out_dir / "gan_best.pt", val_lpips=scores["val_lpips"])
+                        export(eval_g, arch, step, out_dir / "gan_best.pt", val_lpips=scores["val_lpips"])
                 log.log(step, **{k: sum(v) / len(v) for k, v in running.items()}, **scores, lr=lr,
                         it_s=round(it_s, 3))
                 running, t_last, steps_last = {}, now, step
@@ -277,7 +285,7 @@ def main() -> None:
             sampler.next_epoch()
 
     save()
-    export(net_g, arch, step, out_dir / "gan_G.pt")
+    export(ema.model if ema is not None else net_g, arch, step, out_dir / "gan_G.pt")
     print(f"stopped at step {step} ({'time limit' if out_of_time else 'max steps'}); last G -> {out_dir / 'gan_G.pt'}, "
           f"best val LPIPS {best['val_lpips']:.4f} at step {best['step']} -> {out_dir / 'gan_best.pt'}")
 

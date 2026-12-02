@@ -19,5 +19,6 @@ __pycache__/
 /wandb/
 /gan/
 gan_result.ipynb
+gan-scft-result.ipynb
 .env
 /scripts/download_dataset.py
