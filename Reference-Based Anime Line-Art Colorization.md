@@ -50,23 +50,25 @@ The noise z matters: a GAN mostly ignores it, while diffusion and flow models ar
 
 ## 2. Dataset
 
-**Subset decision (13 Nov 2026):** use the complete sketch/color pairs already
-downloaded locally instead of finishing the entire Hugging Face download.
-The notebook takes the intersection of sketch and color filenames, reports
-unpaired images and exports fixed grouped splits shared by all models. The local
-inspection found 80,345 pairs and 25,789 sketches without color targets; actual
-counts are recomputed by the notebook. This subset is not a random sample of
-the full repository, so conclusions apply to the selected paired subset.
+**As implemented (data used by every reported run).** The official AnimeDiffusion data has not arrived, so all
+runs use the full [AnimeFaceColorization mirror on Hugging Face](https://huggingface.co/datasets/ComputerVisionAnimeProject/AnimeFaceColorization).
+The Kaggle notebook `notebooks/data_kaggle.ipynb` (27 Oct 2026) downloaded it once: 106,134 sketch–color pairs in
+30,752 groups (30,579 AnimeDiffusion groups, each one original plus deformed copies, and 173 moeimouto characters).
+`scripts/make_splits.py` (fixed seed) then made the splits committed in `splits/`, shared by all three models:
 
-**Implementation update (25 Oct 2026):** the team selected
-[AnimeFaceColorization on Hugging Face](https://huggingface.co/datasets/ComputerVisionAnimeProject/AnimeFaceColorization)
-for the current notebook. It downloads `sketch/` and `reference/` at a pinned revision,
-then creates a fixed approximately 80/10/10 source-image-group split. Originals and
-their `_augN` variants remain in one split. `AnimeDiffusion_<id>` denotes a source
-image group, not a character ID. Actual counts are reported by the notebook;
-the original AnimeDiffusion counts and official split described below are the
-initial benchmark plan, not the split of the selected Hugging Face dataset.
-All three models should use the notebook's exported manifest and split files.
+| Split | Images | Used for |
+| --- | --- | --- |
+| `train` | 98,123 (29,133 groups) | Training |
+| `val` | 1,000 | All tuning and checkpoint selection |
+| `test` | 579 AnimeDiffusion originals, chosen at random | `self_ref` and `shuffled_ref` evaluation |
+| `test_cross` | 600: 40 held-out moeimouto characters × 15 drawings | `cross_ref` evaluation |
+
+A whole group stays in one split, so deformed copies of a test image never appear in training, and none of the
+40 `test_cross` characters is in training. `scripts/make_pairs.py` fixes which reference goes with which sketch in
+`cross_ref` and `shuffled_ref` (references shuffled across the test set, the protocol AnimeDiffusion uses for FID).
+Every sketch goes through the same clean-up to black lines on white (`src/data/sketch.py`). `test` is not the
+official 579-image test list; when that arrives, the splits are remade once with `--test-ids`. The plan below
+(official splits, two test modes) is kept as written at the start of the project.
 
 The primary dataset is the [AnimeDiffusion benchmark](https://xq-meng.github.io/projects/AnimeDiffusion/) (Cao, Meng et al., IEEE TVCG 2024): paired anime-face line drawings and colored images, 31,696 for training and 579 for testing, at 256 × 256. The authors built it because no high-resolution anime-face colorization dataset existed.
 
