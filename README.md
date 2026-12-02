@@ -119,43 +119,18 @@ uses fake data and downloads nothing.
 | Main question | Do diffusion-type models trade fidelity for diversity better than a GAN? |
 | Compute | Free Kaggle GPUs (T4/P100), 3 team members |
 
-## Model A: Kaggle notebook
+## Model A: Reference-conditioned pix2pix GAN (`gan` & `gan_scft`)
 
-Open [`notebooks/model_a_reference_pix2pix_kaggle.ipynb`](notebooks/model_a_reference_pix2pix_kaggle.ipynb)
-in Kaggle and attach the paired dataset with **Add Input**. Set `DATA_ROOT` to
-the directory containing `sketch/` and `reference/`, or directly to
-`AnimeFaceColorization_paired.zip`. ZIP input is extracted once into Kaggle working
-storage and reused in the current session.
+Run [`notebooks/gan_kaggle.ipynb`](notebooks/gan_kaggle.ipynb) on Kaggle with `hydrochii/anime-colorization-data`
+attached as input.
 
-The notebook reads attached data only. It contains no Hugging Face dataset download,
-token, login, or Secrets configuration. Internet is needed initially for pretrained
-VGG19/LPIPS weights if they are not already cached.
-
-Defaults train on 1,000 pairs for two epochs and export eight inputs with five seeds.
-After inspecting images/losses, use a new `RUN_NAME`, `TRAIN_LIMIT=None`, and
-`EPOCHS=30` for full training. Checkpoints support resuming between Kaggle sessions.
-
-The loader skips unpaired files and exports `splits/data_summary.json` plus shared
-manifest/split files. The approximately 80/10/10 split keeps source-image variants
-together. These are splits of the selected paired subset, not the official
-AnimeDiffusion benchmark. Notebook cells include Vietnamese explanations for the
-U-Net/PatchGAN, TPS references, losses, training, sampling and PNG-based evaluation.
-
-For downloading locally to `D:\AnimeFaceColorization`, run
-`python scripts/download_dataset.py` in an environment with `huggingface_hub`
-and `tqdm`. The local script uses its `HF_TOKEN` constant, validates it, then lists and downloads
-`sketch/` and `reference/` separately instead of scanning the whole repository root.
-It reuses the same local download cache when restarted. Windows must permit
-writing to the destination (use an Administrator PowerShell if required).
-The local downloader is excluded from Git because it contains a hardcoded credential.
-
-To package the selected pairs for Kaggle and remove unused local files, stop any
-active download and run `python scripts/package_paired_dataset.py` with write
-permission to `D:\AnimeFaceColorization`. It creates
-`D:\AnimeFaceColorization\AnimeFaceColorization_paired.zip`, verifies its file list,
-sizes and CRC, then deletes unmatched images and the `.cache` download directory.
-Matched raw images and README remain available. No source files are deleted if
-ZIP verification fails or the source changes during packaging.
+- **Baseline (`configs/gan.yaml`):** 8-level U-Net `[S; R]` + 70×70 PatchGAN (`60,000` steps, `lambda_l1=100`, `lambda_vgg=10`).
+  Results: `results/gan_self_ref.csv`, `results/gan_cross_ref.csv`, `results/gan_shuffled_ref.csv`, `results/gan_nodrop_self_ref.csv`.
+- **Model A+ (`configs/gan_scft.yaml`):** Dual-encoder U-Net with SCFT cross-attention at `16×16` (`use_scft: true`),
+  Spectral Normalization on `D` (`spectral_norm: true`), EMA on `G` (`ema_decay: 0.999`), and rebalanced losses
+  (`lambda_l1=50`, `lambda_vgg=15`).
+  Results: `results/gan_scft_self_ref.csv`, `results/gan_scft_cross_ref.csv`, `results/gan_scft_shuffled_ref.csv`.
+- **Progress & before/after comparison:** See [`docs/model_a_progress.md`](docs/model_a_progress.md).
 
 ## Planned repository structure
 
