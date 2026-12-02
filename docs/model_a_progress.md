@@ -18,19 +18,19 @@ Tài liệu ghi lại kết quả baseline **Model A (`gan`, `gan_nodrop`)** và
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `gan` (dropout on) | 20.82 | 0.785 | 0.862 | 0.132 | 31.90 | 0.0074 | 312.50 | 0.0158 | 0.895 |
 | `gan_nodrop` (dropout off) | 20.94 | 0.787 | 0.865 | 0.130 | 31.12 | 0.0068 | 309.80 | ~0.0000 | 0.894 |
-| `gan_scft` *(đang chạy)* | — | — | — | — | — | — | — | — | — |
+| **`gan_scft`** *(step 38k, EMA)* | **22.92** | **0.833** | **0.920** | **0.083** | **23.39** | **0.0027** | **216.69** | 0.0023 | 0.895 |
 
 #### Cross-reference (`600` ảnh × `5` seeds)
 | Model | FID ↓ | KID ↓ | FD-DINOv2 ↓ | Color Dist ↓ | CLIP Sim ↑ | Diversity | Edge F1 ↑ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `gan` | 78.93 | 0.0420 | 522.42 | 0.392 | 0.766 | 0.0433 | 0.867 |
-| `gan_scft` *(đang chạy)* | — | — | — | — | — | — | — |
+| `gan` | 78.93 | 0.0420 | 522.42 | **0.392** | 0.766 | 0.0433 | 0.867 |
+| **`gan_scft`** *(step 38k, EMA)* | **69.11** | **0.0288** | **447.31** | 0.417 | **0.780** | 0.0124 | **0.879** |
 
 #### Shuffled-reference (`579` ảnh × `5` seeds)
 | Model | FID ↓ | KID ↓ | FD-DINOv2 ↓ | Diversity | Edge F1 ↑ |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `gan` | 49.85 | 0.0221 | 374.48 | 0.0249 | 0.915 |
-| `gan_scft` *(đang chạy)* | — | — | — | — | — |
+| **`gan_scft`** *(step 38k, EMA)* | **44.11** | **0.0135** | **308.82** | 0.0067 | **0.922** |
 
 ### Nhận xét từ Baseline
 - **Điểm mạnh:** Bám nét vẽ cực tốt (`Edge F1 = 0.895`), `PSNR/SSIM` cao ở `self_ref`, tốc độ siêu nhanh (`5.6 ms/ảnh`). Ablation `gan_nodrop` xác nhận Dropout là nguồn ngẫu nhiên duy nhất của pix2pix (`Diversity` giảm từ `0.0158` xuống `4.6e-10`).
