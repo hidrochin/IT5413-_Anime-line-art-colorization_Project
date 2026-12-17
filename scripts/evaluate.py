@@ -9,6 +9,7 @@ Inputs
                                                       (scored ids = those in ref_<mode>/, else all of gt/)
 Output
     one appended row in results/<model>_<mode>.csv
+    with --per-image <csv>: one row per test id (for bootstrap error bars, scripts/bootstrap_ci.py)
 
 Distribution metrics (FID/KID/FD-DINOv2) are computed per seed (579 outputs vs the 579 ground-truth
 images, the prior-work protocol) and reported as mean and std over seeds.
@@ -65,6 +66,7 @@ def load_rgb_uint8(path: Path) -> np.ndarray:
 
 
 def paired_metrics(items: list[Item], gt: dict[str, Path], names: list[str], lpips_fn, batch_size: int) -> dict:
+    """Per-item values, aligned with `items`."""
     fns = {"psnr": psnr, "ssim": ssim, "ms_ssim": ms_ssim, "lpips": lpips_fn}
     values = defaultdict(list)
     for batch in tqdm(list(chunks(items, batch_size)), desc="paired"):
@@ -74,28 +76,30 @@ def paired_metrics(items: list[Item], gt: dict[str, Path], names: list[str], lpi
             raise ValueError(f"output {tuple(pred.shape[1:])} vs ground truth {tuple(target.shape[1:])}: all models must output 256x256")
         for name in names:
             values[name].append(fns[name](pred, target).float().cpu())
-    return {name: torch.cat(v).mean().item() for name, v in values.items()}
+    return {name: torch.cat(v).numpy() for name, v in values.items()}
 
 
-def diversity(index: dict[str, dict[int, Path]], ids: list[str], lpips_fn) -> dict:
-    scores = []
+def diversity(index: dict[str, dict[int, Path]], ids: list[str], lpips_fn) -> dict[str, float]:
+    """Pairwise LPIPS over the seeds of each id (ids with < 2 seeds are left out)."""
+    scores = {}
     for image_id in tqdm(ids, desc="diversity"):
         seeds = sorted(index.get(image_id, {}))
         if len(seeds) < 2:
             continue
         samples = torch.stack([load_png(index[image_id][s]) for s in seeds])
-        scores.append(pairwise_diversity(samples, lpips_fn))
+        scores[image_id] = pairwise_diversity(samples, lpips_fn)
     if not scores:
         warnings.warn("diversity needs >= 2 seeds per id; reporting NaN")
-    return {"diversity": float(np.mean(scores)) if scores else float("nan")}
+    return scores
 
 
 def edge_metrics(items: list[Item], sketches: dict[str, Path]) -> dict:
+    """Per-item precision / recall / F1, aligned with `items`."""
     prf = np.array([
         edge_f1(load_rgb_uint8(p), np.asarray(Image.open(sketches[i]).convert("L")))
         for i, _, p in tqdm(items, desc="edge_f1")
     ])
-    return {"edge_precision": prf[:, 0].mean(), "edge_recall": prf[:, 1].mean(), "edge_f1": prf[:, 2].mean()}
+    return {"edge_precision": prf[:, 0], "edge_recall": prf[:, 1], "edge_f1": prf[:, 2]}
 
 
 def distribution_metrics(items: list[Item], real_files: list[Path], names: list[str], device, dino_model: str) -> dict:
@@ -127,23 +131,32 @@ def distribution_metrics(items: list[Item], real_files: list[Path], names: list[
 
 def reference_metrics(items: list[Item], refs: dict[str, Path], names: list[str], device, clip_model: str,
                       batch_size: int, use_mask: bool) -> dict:
+    """Per-item values, aligned with `items`."""
     missing = sorted({i for i, _, _ in items} - set(refs))
     if missing:
         raise ValueError(f"{len(missing)} ids have no reference PNG, e.g. {missing[:3]}")
     out = {}
     if "color_dist" in names:
-        out["color_dist"] = float(np.mean([
+        out["color_dist"] = np.array([
             color_distance(load_rgb_uint8(p), load_rgb_uint8(refs[i]), use_mask=use_mask)
             for i, _, p in tqdm(items, desc="color_dist")
-        ]))
+        ])
     if "clip_sim" in names:
         clip = CLIPSimilarity(clip_model, device=device)
         sims = [
             clip([load_rgb_uint8(p) for _, _, p in batch], [load_rgb_uint8(refs[i]) for i, _, _ in batch])
             for batch in tqdm(list(chunks(items, batch_size)), desc="clip_sim")
         ]
-        out["clip_sim"] = torch.cat(sims).mean().item()
+        out["clip_sim"] = torch.cat(sims).float().cpu().numpy()
     return out
+
+
+def per_id_table(items: list[Item], per_item: dict[str, np.ndarray], div: dict[str, float] | None) -> pd.DataFrame:
+    """One row per test id: per-item metrics averaged over seeds, plus that id's diversity."""
+    df = pd.DataFrame({"id": [i for i, _, _ in items], **per_item}).groupby("id", sort=True).mean()
+    if div is not None:
+        df["diversity"] = pd.Series(div, dtype=float)
+    return df.reset_index()
 
 
 def append_row(csv_path: Path, row: dict) -> None:
@@ -179,25 +192,37 @@ def evaluate(args) -> dict:
     needs_lpips = "lpips" in metrics or "diversity" in metrics
     lpips_fn = LPIPS(device=device) if needs_lpips else None
 
+    per_item, div = {}, None  # per-item metrics are averaged over every (id, seed) for the row
     paired = [m for m in metrics if m in ("psnr", "ssim", "ms_ssim", "lpips")]
     if paired:
-        row.update(paired_metrics(items, gt, paired, lpips_fn, args.batch_size))
+        values = paired_metrics(items, gt, paired, lpips_fn, args.batch_size)
+        per_item.update(values)
+        row.update({k: float(v.mean()) for k, v in values.items()})
     if "diversity" in metrics:
-        row.update(diversity(index, present_ids, lpips_fn))
+        div = diversity(index, present_ids, lpips_fn)
+        row["diversity"] = float(np.mean(list(div.values()))) if div else float("nan")
     if "edge_f1" in metrics:
-        row.update(edge_metrics(items, index_by_id(args.eval_dir / "sketch")))
+        values = edge_metrics(items, index_by_id(args.eval_dir / "sketch"))
+        per_item.update(values)
+        row.update({k: float(v.mean()) for k, v in values.items()})
     dist = [m for m in metrics if m in ("fid", "kid", "fd_dinov2")]
     if dist:
         row.update(distribution_metrics(items, [gt[i] for i in ids], dist, device, args.dino_model))
     ref = [m for m in metrics if m in ("color_dist", "clip_sim")]
     if ref:
         refs = index_by_id(args.eval_dir / f"ref_{args.mode}")
-        row.update(reference_metrics(items, refs, ref, device, args.clip_model, args.batch_size, not args.no_color_mask))
+        values = reference_metrics(items, refs, ref, device, args.clip_model, args.batch_size, not args.no_color_mask)
+        per_item.update(values)
+        row.update({k: float(v.mean()) for k, v in values.items()})
 
     out = args.out or Path("results") / f"{args.model}_{args.mode}.csv"
     append_row(out, row)
     print(pd.Series(row).to_string())
     print(f"appended to {out}")
+    if args.per_image:
+        args.per_image.parent.mkdir(parents=True, exist_ok=True)
+        per_id_table(items, per_item, div).to_csv(args.per_image, index=False)
+        print(f"per-image values -> {args.per_image}")
     return row
 
 
@@ -215,6 +240,9 @@ def parse_args(argv=None):
     parser.add_argument("--dino-model", default="facebook/dinov2-large")
     parser.add_argument("--clip-model", default="openai/clip-vit-large-patch14")
     parser.add_argument("--no-color-mask", action="store_true", help="color histogram over the whole image")
+    parser.add_argument("--per-image", type=Path, default=None,
+                        help="also write one row per test id (seed-averaged metrics + diversity) to this CSV, "
+                             "e.g. results/per_image/<model>_<mode>.csv; input to scripts.bootstrap_ci")
     return parser.parse_args(argv)
 
 
