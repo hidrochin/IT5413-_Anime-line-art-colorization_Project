@@ -16,13 +16,18 @@ full test set with 5 fixed seeds (`SEEDS = [0,1,2,3,4]`). All tuning was done on
 - **Main result:** zero-shot Model C scores low: **PSNR 11.71 dB, MS-SSIM 0.567** (self_ref). The LoRA raises these
   to **16.05 dB and 0.755**. Both are far below AnimeDiffusion (25.47 dB, 0.960). In cross_ref the LoRA lowers FID
   from 71.9 to 62.6 but loses sketch lines (edge recall 0.94 → 0.66).
-- **Against Model B (same scorer, same test set):** B is better than C on every self_ref fidelity metric and on
-  shuffled_ref FID. In cross_ref, the realistic mode, C + LoRA ties B on FID (62.6 vs 62.2) and the two split the
-  color metrics. C is about 2–4 times more diverse than B, but no C setting reaches B's fidelity, so RQ1 cannot be answered at
-  equal fidelity yet (section 5.4).
+- **All three models are now scored by the same scorer on the same test sets** (Model A by Đặng Nam Cường, Model B
+  by Nguyễn Công Thành), so the Experiment 1 table is complete for all three modes (section 5.4).
+- **Against Models A and B:** A and B are better than C on every self_ref fidelity metric and on shuffled_ref FID.
+  In cross_ref, the realistic mode, C + LoRA ties B on FID (62.6 vs 62.2) and A is last (78.9).
+- **RQ1, partly answered:** at equal fidelity, Model B is about 3–4 times more diverse than the GAN (A): every B
+  setting with CFG weight w ≤ 4 has both a lower LPIPS to GT and a higher diversity than A. C is the most diverse
+  model, but no C setting reaches A's or B's fidelity, so C cannot be compared at equal fidelity yet (section 5.4).
 - **Not done:** the steps sweep for RQ2 (Experiment 3) for C, the user study, and a second (anime) base model for
   tuning.
 - **Late:** the Week-1 milestone (1 Nov) planned a first Model C run. The first run on Kaggle was on 24 Nov.
+- **Against the Checkpoint 1 plan:** the research questions, the three models, the metrics and the four
+  experiments are unchanged. The data and the test protocol changed in three documented ways (section 2.1).
 
 ## 2. Status against the Checkpoint 1 plan
 
@@ -36,10 +41,29 @@ full test set with 5 fixed seeds (`SEEDS = [0,1,2,3,4]`). All tuning was done on
 | Reference check on the final LoRA (val) | Done | `results/check_controlnet.csv`, rows `tuned` and `lora`; section 5.3 |
 | Evaluation code (all metrics) | Done | `scripts/evaluate.py`, `src/metrics/` |
 | Scorer sanity checks | Done | `results/{gt,vae_ceiling}_self_ref.csv` |
-| Exp 1 table across models (shared scorer) | Done for B and C | `results/table_{self_ref,cross_ref,shuffled_ref}.md`; section 5.4 |
+| Exp 1 table across models (shared scorer) | Done for A, B and C, all 3 modes | `results/table_{self_ref,cross_ref,shuffled_ref}.md`; section 5.4 |
 | Exp 2 (λ sweep) for C, self_ref | Done: λ ∈ {0.2, 0.4, 0.6, 0.8, 1.0} | `results/controlnet_ip*_self_ref.csv`; section 5.4 |
 | Exp 3 (steps sweep) for C | Not started | |
 | User study (30 cases, 10+ raters) | Code ready, not run | `scripts/build_user_study.py` |
+
+The Checkpoint 2 goal set in the proposal ("all three models produce test outputs; first results table
+(Experiment 1, self-reference mode); first diversity numbers") is met, one week after the assumed date (22 Nov).
+
+### 2.1 Changes to the project plan since Checkpoint 1
+
+| Checkpoint 1 plan | What we do now | Why | Effect on the comparison |
+| --- | --- | --- | --- |
+| Official AnimeDiffusion splits: 30,696 train · 1,000 val · 579 official test | Public Hugging Face mirror (the fallback named at Checkpoint 1). Train 98,123 pairs in 29,133 groups (deformed copies included, a group never crosses splits) · val 1,000 · test 579 random originals | Access to the official data has not been granted | Same for all models. Comparison with AnimeDiffusion's numbers is indicative only (section 6) |
+| Cross-reference: "different image, same character" | A separate test set `test_cross`: 600 drawings of 40 moeimouto characters, none of them in train | In the mirror, an AnimeDiffusion group holds only deformed copies of one drawing, so another image of the group is almost a self-reference | Same for all models. cross_ref numbers use different images from self_ref and shuffled_ref |
+| Self-reference and cross-reference modes | Plus a third mode, shuffled_ref (references shuffled across the test set) | Checkpoint 1 promised AnimeDiffusion's shuffled-reference FID; this mode computes it | Adds one table; nothing removed |
+| No sketch pre-processing | Every sketch is binarized by one shared function | The mirror mixes binary, gray and blurred sketches | Same for all models; differs from prior work (section 6) |
+| Model C tuned over base checkpoint too | Tuned on val with the SD1.5 base only | Time | The anime base model is still open (section 8) |
+| Risk "C ignores reference colors" → tune IP-Adapter scale, try Plus | The risk happened (section 4); IP-Adapter Plus was chosen by tuning on val | – | Fallback applied as planned |
+
+The research questions, the three model designs (architecture, losses, optimizer settings, source of
+randomness), the metrics, the four experiments and the fairness rules are as presented at Checkpoint 1. The
+moeimouto characters come from the mirror's per-character folders, so the "Tagged Anime Illustrations" download
+listed at Checkpoint 1 was not needed.
 
 ## 3. Pipeline
 
@@ -179,27 +203,51 @@ only, not significant results.
 
 ![Final-LoRA check, val. Columns: sketch / reference / IP off / IP on / swapped reference / output with it / GT](results/figures/check_controlnet_lora.jpg)
 
-### 5.4 Model C against Model B (Experiment 4, RQ3)
+### 5.4 Model C against Models A and B (Experiments 1, 2 and 4)
 
-Model B (latent flow matching, trained from scratch by Nguyễn Công Thành) was scored with the same
-`scripts/evaluate.py` on the same test set. Its VAE ceiling run gives exactly our numbers, which confirms the same
-test images and scorer. Default settings for B: 32 Euler steps, CFG w = 2.0. Sources: `results/flow_*.csv`.
+Model A (reference pix2pix GAN, trained from scratch by Đặng Nam Cường) and Model B (latent flow matching,
+trained from scratch by Nguyễn Công Thành) were scored with the same `scripts/evaluate.py` on the same test sets.
+B's VAE ceiling run gives exactly our numbers, which confirms the same test images and scorer. Default settings:
+A with dropout on at test time (its only source of randomness), 1 forward pass; B with 32 Euler steps, CFG
+w = 2.0. Sources: `results/gan_*.csv`, `results/flow_*.csv`.
+
+**Model A training** (`results/gan_train_log.csv`): 60,000 steps at batch 16, i.e. 960,000 samples (the planned
+~30 epochs of ~31k pairs; about 10 passes over our 98,123 training pairs), LSGAN + 100 · L1 + 10 · VGG-19 as planned, 448 min on one T4 at 2.24 it/s. Val LPIPS (200 val
+images) fell from 0.173 at step 10,000 to 0.131 at step 60,000 and was still falling slightly when the learning
+rate reached zero, so the selected checkpoint is the last one.
 
 | Mode | Model | PSNR ↑ | MS-SSIM ↑ | LPIPS ↓ | FID ↓ | FD-DINOv2 ↓ | Diversity | Edge-F1 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| self_ref | B | **20.38** | **0.881** | **0.114** | **24.3 ± 0.3** | 170 ± 3 | 0.076 | 0.877 |
+| self_ref | A | **20.82** | 0.862 | 0.132 | 31.9 ± 0.1 | 312 ± 3 | 0.016 | **0.895** |
+| self_ref | B | 20.38 | **0.881** | **0.114** | **24.3 ± 0.3** | 170 ± 3 | 0.076 | 0.877 |
 | self_ref | C zero-shot | 11.71 | 0.567 | 0.299 | 53.1 ± 0.8 | 221 ± 9 | 0.252 | 0.883 |
-| self_ref | C + LoRA | 16.05 | 0.755 | 0.201 | 51.5 ± 1.1 | 168 ± 3 | 0.169 | 0.859 |
+| self_ref | C + LoRA | 16.05 | 0.755 | 0.201 | 51.5 ± 1.1 | **168 ± 3** | 0.169 | 0.859 |
+| shuffled_ref | A | – | – | – | 49.9 ± 0.4 | 374 ± 3 | 0.025 | **0.915** |
 | shuffled_ref | B | – | – | – | **36.9 ± 0.7** | 267 ± 4 | 0.116 | 0.873 |
 | shuffled_ref | C zero-shot | – | – | – | 57.9 ± 1.5 | 252 ± 10 | 0.273 | 0.875 |
 | shuffled_ref | C + LoRA | – | – | – | 59.1 ± 1.5 | **214 ± 3** | 0.211 | 0.872 |
+| cross_ref | A | – | – | – | 78.9 ± 0.4 | 522 ± 5 | 0.043 | **0.867** |
 | cross_ref | B | – | – | – | **62.2 ± 1.3** | 399 ± 6 | 0.133 | 0.796 |
-| cross_ref | C zero-shot | – | – | – | 71.9 ± 1.4 | 366 ± 17 | 0.354 | **0.841** |
+| cross_ref | C zero-shot | – | – | – | 71.9 ± 1.4 | 366 ± 17 | 0.354 | 0.841 |
 | cross_ref | C + LoRA | – | – | – | **62.6 ± 0.8** | 366 ± 10 | 0.313 | 0.735 |
 
-Reference colors in cross_ref (the Lab mask is a placeholder, see section 6): Lab distance B 0.557, C zero-shot
-0.703, C + LoRA 0.616 (lower is better); CLIP similarity B 0.842, C zero-shot 0.814, C + LoRA 0.851 (higher is
-better). No error bars exist for these two metrics yet, so we do not rank B and C + LoRA on them.
+Speed on one T4 (`results/speed.csv`): A 0.005–0.006 s/image (1 pass), B 0.40 s/image (64 passes),
+C 2.2–2.5 s/image (20 passes, each U-Net + ControlNet at 512 px).
+
+Reference colors in cross_ref (the Lab mask is a placeholder, see section 6): Lab distance A 0.392, B 0.557,
+C zero-shot 0.703, C + LoRA 0.616 (lower is better); CLIP similarity A 0.766, B 0.842, C zero-shot 0.814,
+C + LoRA 0.851 (higher is better). For A the two metrics disagree: the best Lab distance but the worst CLIP
+similarity, together with the worst FID and FD-DINOv2. We have not looked at A's cross_ref outputs to explain
+this. No error bars exist for these two metrics yet, so we do not rank the models on them.
+
+- **Experiment 1, so far:** no model is best on every metric. A follows the sketch lines best in every mode
+  (edge-F1 0.895 in self_ref, equal to the ground truth's own 0.895) and has the highest PSNR; B has the best
+  LPIPS, MS-SSIM and FID in self_ref and shuffled_ref and ties C + LoRA on cross_ref FID; C has the lowest
+  FD-DINOv2 in shuffled_ref and cross_ref, and C + LoRA ties B on it in self_ref (168 vs 170). FID and FD-DINOv2 rank the models differently (e.g. A is second on self_ref FID but
+  last on FD-DINOv2), so we report both and do not pick one.
+- **Against prior work (indicative only, different test set and sketch clean-up, section 6):** A's and B's PSNR
+  and MS-SSIM are above the two 2022 GANs and below SCFT and AnimeDiffusion. B's shuffled_ref FID (36.9) is lower
+  than AnimeDiffusion's 44.19; we do not claim that B beats AnimeDiffusion until the official test set is used.
 
 - **RQ3, so far:** the answer depends on the mode. In self_ref, the ~111 M model trained on our data (B) beats the
   pretrained ~1.2 B system (C), zero-shot and with LoRA, on PSNR, MS-SSIM, LPIPS and FID; C + LoRA only ties it on
@@ -209,8 +257,32 @@ better). No error bars exist for these two metrics yet, so we do not rank B and 
   (Inception features) and FD-DINOv2 (DINOv2 features) disagree in two modes, so we report both and do not pick one.
   The systems also differ in size, resolution and reference encoder, so this does not show that task data alone
   causes any gap.
-**RQ1 (Experiment 2), self_ref.** RQ1 asks which model is more diverse *at equal fidelity*. The curves come from
-B's CFG weight w ∈ {1, 1.5, 2, 3, 4, 6} and C's IP-Adapter scale λ (all other C settings as tuned):
+
+**RQ1 (Experiment 2), self_ref.** RQ1 asks whether the noise-driven models (B, C) are more diverse than the GAN (A)
+*at equal fidelity* while still following the lines. A gives one point (its dropout has no strength setting to
+sweep), plus a control run with dropout off (`gan_nodrop`). The curves come from B's CFG weight
+w ∈ {1, 1.5, 2, 3, 4, 6} and C's IP-Adapter scale λ (all other C settings as tuned).
+
+| Run | LPIPS to GT ↓ | Diversity | Edge-F1 |
+| --- | --- | --- | --- |
+| A (dropout on at test time) | 0.132 | 0.016 | 0.895 |
+| A, dropout off (`gan_nodrop`) | 0.130 | 0.000 | 0.894 |
+| B, w = 1 / 1.5 / 2 / 3 / 4 | 0.118 / 0.113 / 0.114 / 0.121 / 0.130 | 0.101 / 0.085 / 0.076 / 0.066 / 0.060 | 0.875–0.883 |
+| B, w = 6 | 0.148 | 0.052 | 0.879 |
+
+Sources: `results/gan_self_ref.csv`, `results/gan_nodrop_self_ref.csv`, `results/flow_w*_self_ref.csv`.
+
+- **B against A: B is more diverse at equal or better fidelity.** Every B run with w ≤ 4 has a lower LPIPS than A
+  and 3.8–6.4 times its diversity. At A's LPIPS (0.132, between B's w = 4 and w = 6, linear interpolation) B's
+  diversity is about 0.059, 3.7 times A's 0.016. So on these two axes A is dominated by B.
+- **Lines:** B's edge-F1 (0.875–0.883) is 0.01–0.02 below A's (0.895, the ground truth's own value). So B's extra
+  diversity costs a small loss in line accuracy, not a large one. We have no error bars for edge-F1 or diversity,
+  so differences of 0.01 are not tested.
+- **A's dropout gives almost no diversity.** With dropout off, A is deterministic (diversity 0.000) and slightly
+  more faithful (LPIPS 0.130 vs 0.132). Test-time dropout adds 0.016 of diversity. Checkpoint 1 expected this
+  ("plain pix2pix is known to vary little").
+
+C's λ sweep:
 
 | C setting | LPIPS to GT ↓ | Diversity | Edge-F1 | PSNR ↑ | MS-SSIM ↑ | FID ↓ | FD-DINOv2 ↓ |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -227,14 +299,14 @@ Sources: `results/controlnet_ip*_self_ref.csv` (the λ = 0.6 row is the zero-sho
   helping.
 - λ = 0.8 is slightly better than the tuned λ = 0.6 on test (LPIPS 0.296 vs 0.299, FID within 1 std). We keep
   0.6, because it was chosen on val and choosing on test would break the protocol.
-- **The curves do not overlap on either axis.** B covers LPIPS 0.113–0.148 at diversity 0.052–0.101. The best C
-  setting has LPIPS 0.296, and the least diverse C run (C + LoRA, 0.169) is still more diverse than any B run.
-  So diversity cannot yet be compared at equal fidelity, and **RQ1 is not answered**. What the data does show:
-  edge-F1 is 0.860–0.888 for every λ (0.859 with LoRA) and 0.875–0.883 for B, so C's extra diversity does not come from
-  ignoring the lines. Given C's much higher LPIPS, it may come partly from not following the reference colors.
-  The LoRA moves C towards B on both axes (LPIPS 0.201, diversity 0.169) but does not close the gap.
+- **C does not overlap with A or B on either axis.** A and B lie at LPIPS 0.113–0.148 and diversity 0.016–0.101.
+  The best C setting has LPIPS 0.296 (0.201 with LoRA), and the least diverse C run (C + LoRA, 0.169) is still more
+  diverse than any A or B run. So C cannot yet be compared at equal fidelity, and **RQ1 is answered for B against
+  A only**. What the data does show: edge-F1 is 0.860–0.888 for every λ (0.859 with LoRA), close to A and B, so
+  C's extra diversity does not come from ignoring the lines. Given C's much higher LPIPS, it may come partly from
+  not following the reference colors. The LoRA moves C towards A and B on both axes but does not close the gap.
 
-![Diversity vs fidelity, self_ref: B's CFG sweep, C's λ sweep and C + LoRA](results/figures/diversity_fidelity.png)
+![Diversity vs fidelity, self_ref: A, B's CFG sweep, C's λ sweep and C + LoRA](results/figures/diversity_fidelity.png)
 
 ## 6. Limitations and threats to validity
 
@@ -264,8 +336,9 @@ mode for 5 seeds takes about 2 h.
 
 | When | Task | Exit criterion |
 | --- | --- | --- |
-| 30 Nov – 6 Dec | Add Model A to the Experiment 1 table and the RQ1 plot once its outputs exist | One table for A / B / C, same scorer, same test set |
-| 30 Nov – 6 Dec | Agree with the team how to answer RQ1 when the curves do not overlap (e.g. compare diversity at matched edge-F1, or report the two fronts) | Decision written in the protocol before the final report |
+| 30 Nov – 6 Dec | Agree with the team how to place C in RQ1, since its curve does not overlap with A or B (e.g. compare diversity at matched edge-F1, or report the fronts) | Decision written in the protocol before the final report |
+| 30 Nov – 6 Dec | Error bars for diversity and edge-F1 (bootstrap over test images), so that the B-vs-A RQ1 result and the small edge-F1 gaps can be tested | Confidence intervals in the tables |
+| 30 Nov – 6 Dec | Look at A's cross_ref outputs, where Lab distance and CLIP similarity disagree (section 5.4) | Explanation with examples |
 | 30 Nov – 6 Dec | Look at LoRA cross_ref outputs where edge recall is lowest, to test the cause given in section 5.3 | Cause confirmed or rejected with examples |
 | 3 – 6 Dec | Decide the face/hair mask; rescore cross_ref color distance | Mask method fixed and documented |
 | 7 – 13 Dec | Experiment 3: steps {1, 2, 4, 8, 16, 32, 50} on a 100-image subset shared with Model B | Quality vs s/image plot (RQ2) |
