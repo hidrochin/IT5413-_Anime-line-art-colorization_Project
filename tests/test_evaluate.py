@@ -32,6 +32,39 @@ def test_self_ref_paired_metrics(eval_tree):
     assert len(df) == 1 and df.loc[0, "model"] == "good"
 
 
+def test_per_image_table_matches_row(eval_tree):
+    per_image = eval_tree / "results/per_image/noisy_self_ref.csv"
+    row = run(eval_tree, "--model", "noisy", "--mode", "self_ref", "--metrics", "psnr,lpips,diversity,edge_f1",
+              "--pred-dir", str(eval_tree / "outputs/noisy/self_ref"), "--out", str(eval_tree / "r.csv"),
+              "--per-image", str(per_image))
+    df = pd.read_csv(per_image)
+    assert list(df["id"]) == ["img000", "img001", "img002", "img003"]
+    # every id has the same number of seeds, so the mean of the per-id means is the row's mean
+    for metric in ("psnr", "lpips", "diversity", "edge_f1", "edge_precision"):
+        assert df[metric].mean() == pytest.approx(row[metric], rel=1e-5)
+
+
+def test_bootstrap_intervals(tmp_path):
+    import numpy as np
+
+    from scripts.bootstrap_ci import bootstrap
+
+    rng = np.random.default_rng(0)
+    ids = [f"img{i:03d}" for i in range(200)]
+    low = pd.DataFrame({"id": ids, "diversity": rng.normal(0.02, 0.01, 200)})
+    high = pd.DataFrame({"id": ids, "diversity": low["diversity"] * 3})
+    out = bootstrap({"low": low, "high": high}, ["diversity", "lpips"], [("high", "low")], 2000, 0.95, 0)
+    mean = out[(out.run == "low") & (out.stat == "mean")].iloc[0]
+    assert mean.ci_low < mean.estimate < mean.ci_high and mean.n_ids == 200
+    diff = out[(out.run == "high:low") & (out.stat == "diff")].iloc[0]
+    assert diff.ci_low > 0
+    ratio = out[(out.run == "high:low") & (out.stat == "ratio")].iloc[0]
+    assert ratio.estimate == pytest.approx(3.0) and ratio.ci_low == pytest.approx(3.0)  # exact 3x on every id
+    assert "lpips" not in set(out.metric)  # metrics missing from the tables are skipped
+    again = bootstrap({"low": low, "high": high}, ["diversity"], [("high", "low")], 2000, 0.95, 0)
+    pd.testing.assert_frame_equal(out[out.metric == "diversity"].reset_index(drop=True), again)
+
+
 def test_rows_append(eval_tree):
     out = eval_tree / "results/good_self_ref.csv"
     for _ in range(2):
