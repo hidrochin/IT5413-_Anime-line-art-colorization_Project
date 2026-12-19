@@ -47,11 +47,12 @@ def main() -> None:
             ax.plot(x, runs[metric], marker="o", label=pattern.rstrip("*_"))
             for xi, yi, s in zip(x, runs[metric], runs["steps"]):
                 ax.annotate(f"{s:g}", (xi, yi), textcoords="offset points", xytext=(3, 3), fontsize=7)
-        for name in args.points:
+        for i, name in enumerate(args.points):
             row = df[df["model"] == name].dropna(subset=[metric])
             if not row.empty:
                 x = row["sec_per_image"] if use_time else pd.Series([1.0])
-                ax.scatter(x, row[metric], marker="*", s=150, zorder=3, label=name)
+                # scatter restarts the color cycle: offset past the series so points don't share a curve's color
+                ax.scatter(x, row[metric], marker="*", s=150, zorder=3, label=name, color=f"C{len(args.series) + i}")
         ax.set_xscale("log")
         ax.set_xlabel("seconds / image (T4)" if use_time else "sampling steps")
         ax.set_ylabel(metric)
