@@ -32,3 +32,11 @@ gan_nodrop,1,1,0.00549,Tesla T4
 gan_scft,1,1,0.0078,Tesla T4
 gan_scft,1,1,0.00743,Tesla T4
 gan_scft,1,1,0.00801,Tesla T4
+controlnet_steps1,1,2,0.59932,Tesla T4
+controlnet_steps2,2,4,0.82155,Tesla T4
+controlnet_steps4,4,8,1.25703,Tesla T4
+controlnet_steps50,50,100,11.28603,Tesla T4
+controlnet_steps8,8,16,1.92224,Tesla T4
+controlnet_steps16,16,32,3.49347,Tesla T4
+controlnet_steps32,32,64,6.61705,Tesla T4
+controlnet_steps50,50,100,10.64916,Tesla T4

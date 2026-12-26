@@ -4,18 +4,44 @@ A controlled comparison of a GAN, a diffusion-type model trained from scratch, a
 diffusion model on the same task, data, and metrics: given a line-art sketch and a color reference
 image of the same character, color the sketch so it matches the reference.
 
-**Status (28 Nov 2026):** all three models are trained (or tuned) and run on Kaggle T4 GPUs, and their test
-outputs are scored by the shared `scripts/evaluate.py` in all three test modes (5 seeds each):
+**Status (26 Dec 2026): all training, sampling and scoring is finished.** Every model ran on Kaggle T4 GPUs, and the
+shared `scripts/evaluate.py` scored its test outputs in all three test modes (5 seeds each):
 
-- **Model A** (GAN): 60,000 training steps (`gan`), no-dropout ablation (`gan_nodrop`), and an improved SCFT cross-attention + SpectralNorm + EMA variant (`gan_scft`, see [`docs/model_a_progress.md`](docs/model_a_progress.md)).
+- **Model A** (GAN): 60,000 training steps (`gan`), a no-dropout ablation (`gan_nodrop`), and an SCFT cross-attention
+  + SpectralNorm + EMA variant (`gan_scft`, best val LPIPS at step 38k; see
+  [`docs/model_a_progress.md`](docs/model_a_progress.md)).
 - **Model B** (flow matching): 120k training steps; sweeps over sampling steps (RQ2) and CFG weight (RQ1).
-- **Model C** (SD1.5 + ControlNet + IP-Adapter): tuned on val, zero-shot and with a rank-8 LoRA; IP-Adapter scale
-  sweep (RQ1).
+- **Model C** (SD1.5 + ControlNet + IP-Adapter): tuned on val, zero-shot and with a rank-8 LoRA; an IP-Adapter scale
+  sweep (RQ1) and a sampling-steps sweep (RQ2).
+
+Main findings (self_ref = the reference is a warped copy of the ground truth; cross_ref = another drawing of an unseen
+character):
+
+| | self_ref PSNR ↑ | MS-SSIM ↑ | LPIPS ↓ | FID ↓ | cross_ref FID ↓ | CLIP ↑ | s/image (T4) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| GAN | 20.82 | 0.862 | 0.132 | 31.9 | 78.9 | 0.766 | 0.006 |
+| GAN+SCFT | **22.92** | **0.920** | **0.083** | **23.4** | 69.1 | 0.780 | 0.008 |
+| Flow | 20.38 | 0.881 | 0.114 | 24.3 | **62.2** | 0.842 | 0.39 |
+| SD (zero-shot) | 11.71 | 0.567 | 0.299 | 53.1 | 71.9 | 0.814 | 2.45 |
+| SD+LoRA | 16.05 | 0.755 | 0.201 | 51.5 | 62.6 | **0.851** | 2.37 |
+
+- **Fidelity:** GAN+SCFT wins with a warped copy of the drawing. With a new drawing, Flow and SD+LoRA are best on FID
+  (a tie), and SD+LoRA is best on CLIP.
+- **Diversity (RQ1):** at the same LPIPS as GAN (≈ 0.13), Flow (w = 4) is 3.8× more varied (95% bootstrap interval
+  3.63–3.95).
+- **Speed (RQ2):** Flow reaches its best LPIPS at 4–8 Euler steps; SD is flat from 4 steps.
+- **Pretrained vs task-trained (RQ3):** Flow is more faithful than SD at about 1/6 of the time. The systems differ in
+  more than pretraining.
+- **User study:** a pilot with 1 rater only, so it supports no claim.
 
 Result tables: [`results/table_self_ref.md`](results/table_self_ref.md),
-[`table_cross_ref.md`](results/table_cross_ref.md), [`table_shuffled_ref.md`](results/table_shuffled_ref.md);
-diversity vs fidelity plot: [`results/figures/diversity_fidelity.png`](results/figures/diversity_fidelity.png).
-Still open: Model C's steps sweep (RQ2), the user study, and ablations. See
+[`table_cross_ref.md`](results/table_cross_ref.md), [`table_shuffled_ref.md`](results/table_shuffled_ref.md).
+Figures are in [`results/figures/`](results/figures/): diversity vs fidelity, quality vs steps, sample grids. Bootstrap
+intervals: [`results/bootstrap_self_ref.csv`](results/bootstrap_self_ref.csv). Training logs:
+`results/{gan,gan_scft,flow,controlnet_lora}_train_log.csv`.
+
+Not run (limitations): the no-warp ablation, CLIP vs DINOv2 as the reference encoder, an anime SD1.5 base, and a LoRA
+rank sweep. See
 [`Reference-Based Anime Line-Art Colorization.md`](<Reference-Based Anime Line-Art Colorization.md>) for the full
 design document — task definition, dataset, model architectures, evaluation plan, task assignment, and timeline.
 
