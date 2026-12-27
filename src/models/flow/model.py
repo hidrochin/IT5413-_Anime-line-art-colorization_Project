@@ -7,11 +7,13 @@ Convention (design doc, Section 4): t = 0 is noise, t = 1 is data.
     sampling: Euler on dx/dt = v from t = 0 to 1
 """
 
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import dataclass, field
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
+
+from src.utils.config import DictConfig
 
 LATENT_CHANNELS = 4
 LATENT_SIZE = 32
@@ -28,7 +30,7 @@ CLIP_STD = (0.26862954, 0.26130258, 0.27577711)
 
 
 @dataclass
-class FlowNetConfig:
+class FlowNetConfig(DictConfig):
     """Architecture of the trainable part. Stored in every checkpoint so sampling rebuilds the same net."""
 
     ref_encoder: str = "dinov2"
@@ -40,17 +42,6 @@ class FlowNetConfig:
         "CrossAttnDownBlock2D", "CrossAttnDownBlock2D", "CrossAttnDownBlock2D", "DownBlock2D"])
     up_block_types: list[str] = field(default_factory=lambda: [
         "UpBlock2D", "CrossAttnUpBlock2D", "CrossAttnUpBlock2D", "CrossAttnUpBlock2D"])
-
-    @classmethod
-    def from_dict(cls, d: dict) -> "FlowNetConfig":
-        known = {f.name for f in fields(cls)}
-        unknown = set(d) - known
-        if unknown:
-            raise ValueError(f"unknown FlowNetConfig keys: {sorted(unknown)}")
-        return cls(**d)
-
-    def to_dict(self) -> dict:
-        return asdict(self)
 
     @property
     def ref_dim(self) -> int:

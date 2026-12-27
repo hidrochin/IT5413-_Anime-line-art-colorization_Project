@@ -180,7 +180,7 @@ def test_gpu_tps_matches_shared_cpu_tps():
     import numpy as np
 
     from src.data.warp import tps_grid
-    from src.models.flow.augment import lattice, tps_apply, tps_solve
+    from src.data.warp_gpu import lattice, tps_apply, tps_solve
 
     rng = np.random.default_rng(0)
     h = w = 64
@@ -193,7 +193,7 @@ def test_gpu_tps_matches_shared_cpu_tps():
 
 
 def test_gpu_augment_identity_flip_and_randomness():
-    from src.models.flow.augment import augment_reference_gpu
+    from src.data.warp_gpu import augment_reference_gpu
 
     img = torch.rand(3, 3, 64, 64) * 2 - 1
     same = augment_reference_gpu(img, tps_strength=0, flip_prob=0, min_crop=1)

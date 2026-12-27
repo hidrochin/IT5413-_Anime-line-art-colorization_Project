@@ -54,6 +54,30 @@ def list_checkpoints(folder: str | Path) -> list[tuple[int, Path]]:
     return sorted(found)
 
 
+def resolve_checkpoint(path: str | Path, exported: tuple[str, ...]) -> Path:
+    """The weights file for `path`: the file itself, or in a folder the first of the `exported` names that exists,
+    else the newest step_*.pt."""
+    path = Path(path)
+    if path.is_dir():
+        for name in exported:
+            if (path / name).exists():
+                return path / name
+        found = list_checkpoints(path)
+        if not found:
+            raise FileNotFoundError(f"no {', '.join(exported)} or step_*.pt in {path}")
+        return found[-1][1]
+    if not path.exists():
+        raise FileNotFoundError(path)
+    return path
+
+
+def export_weights(net: Any, arch: dict, step: int, path: Path, **extra: Any) -> None:
+    """Atomically write the inference-only file the Colorizers load: architecture + state dict."""
+    tmp = path.with_suffix(".pt.tmp")
+    torch.save({"arch": arch, "state_dict": net.state_dict(), "step": step, **extra}, tmp)
+    tmp.replace(path)
+
+
 def unwrap(model: Any) -> Any:
     """Strip DataParallel/DDP/torch.compile wrappers so state-dict keys don't depend on how the model ran."""
     model = getattr(model, "_orig_mod", model)

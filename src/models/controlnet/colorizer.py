@@ -5,7 +5,7 @@ the 256 sketch is upsampled to 512 for the ControlNet and the 512 output is down
 with the same two resize ops (`upsample`, `downsample`) for every image.
 """
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import dataclass
 
 import numpy as np
 import torch
@@ -14,13 +14,16 @@ from PIL import Image
 from torch import Tensor
 
 from src.colorizer import Colorizer
+from src.utils.config import DictConfig
+from src.utils.image_io import to_uint8
+from src.utils.seeding import sample_generators
 
 INTERNAL_SIZE = 512
 OUTPUT_SIZE = 256
 
 
 @dataclass
-class ControlNetConfig:
+class ControlNetConfig(DictConfig):
     base_model: str = "stable-diffusion-v1-5/stable-diffusion-v1-5"
     controlnet: str = "lllyasviel/control_v11p_sd15s2_lineart_anime"
     ip_adapter_repo: str = "h94/IP-Adapter"
@@ -40,14 +43,6 @@ class ControlNetConfig:
     lora_scale: float = 1.0
     dtype: str = "float16"
     device: str = "cuda"
-
-    @classmethod
-    def from_dict(cls, d: dict) -> "ControlNetConfig":
-        known = {f.name for f in fields(cls)}
-        unknown = set(d) - known
-        if unknown:
-            raise ValueError(f"unknown ControlNetConfig keys: {sorted(unknown)}")
-        return cls(**d)
 
 
 def upsample(x: Tensor) -> Tensor:
@@ -70,8 +65,7 @@ def prepare_control(sketch: Tensor, invert: bool = True) -> Tensor:
 
 def to_pil(images: Tensor) -> list[Image.Image]:
     """(B,3,H,W) in [-1,1] -> list of PIL images."""
-    arr = ((images.detach().float().cpu().clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8)
-    return [Image.fromarray(a) for a in arr.permute(0, 2, 3, 1).numpy()]
+    return [Image.fromarray(to_uint8(img)) for img in images]
 
 
 def build_pipeline(cfg: ControlNetConfig):
@@ -170,9 +164,6 @@ class ControlNetColorizer(Colorizer):
         if "lora_scale" in kwargs and self.cfg.lora_path:
             self.pipe.set_adapters(["colorize"], [self.cfg.lora_scale])
 
-    def config_dict(self) -> dict:
-        return asdict(self.cfg)
-
     @property
     def do_cfg(self) -> bool:
         return self.cfg.guidance_scale > 1.0
@@ -198,9 +189,6 @@ class ControlNetColorizer(Colorizer):
     @torch.no_grad()
     def colorize(self, sketch: Tensor, reference: Tensor, seed: int, steps: int | None = None) -> Tensor:
         b = sketch.shape[0]
-        # One CPU generator per sample, all with the same seed: a sample's output depends only on
-        # (sketch, reference, seed), not on its batch neighbours or the GPU model.
-        generators = [torch.Generator("cpu").manual_seed(seed) for _ in range(b)]
         images = self.pipe(
             prompt_embeds=self.text_embeds(self.cfg.prompt).expand(b, -1, -1),
             negative_prompt_embeds=self.text_embeds(self.cfg.negative_prompt).expand(b, -1, -1),
@@ -211,7 +199,7 @@ class ControlNetColorizer(Colorizer):
             controlnet_conditioning_scale=self.cfg.controlnet_scale,
             height=INTERNAL_SIZE,
             width=INTERNAL_SIZE,
-            generator=generators,
+            generator=sample_generators(b, seed),
             output_type="pt",
         ).images
         if isinstance(images, np.ndarray):

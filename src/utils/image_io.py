@@ -25,6 +25,12 @@ def save_png(img: Tensor, path: str | Path) -> None:
     tmp.replace(path)
 
 
+def save_grid(columns: list[Tensor], path: str | Path) -> None:
+    """Save a grid as one PNG: `columns` are (N,3,H,W) batches in [-1,1], row i shows sample i of each."""
+    rows = [torch.cat([c[i] for c in columns], dim=2) for i in range(len(columns[0]))]
+    save_png(torch.cat(rows, dim=1), path)
+
+
 def load_png(path: str | Path, mode: str = "RGB") -> Tensor:
     """Load a PNG as a float tensor in [0,1]: (3,H,W) for RGB, (1,H,W) for L."""
     arr = np.asarray(Image.open(path).convert(mode), dtype=np.float32) / 255.0

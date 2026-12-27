@@ -9,9 +9,10 @@
     python -m scripts.train_flow --config configs/flow.yaml --limit 1000 --max-steps 3000 --out checkpoints/flow_smoke
 
 Per step: sketch/target latents come from the cache (no VAE in the loop); the loader decodes only the target
-image, which is re-warped on the GPU for the whole batch (src/models/flow/augment.py, same distribution as the
-shared src/data/warp.py; the CPU warp capped training at ~0.26 it/s on Kaggle) and encoded by the frozen DINOv2. Loss: || v(x_t, t, z_S, c_R) - (z1 - eps) ||^2
-with logit-normal t; c_R is replaced by learned null tokens with probability `cond_drop_prob` (for CFG).
+image, which is re-warped on the GPU for the whole batch (src/data/warp_gpu.py, same distribution as the
+shared src/data/warp.py; the CPU warp capped training at ~0.26 it/s on Kaggle) and encoded by the frozen DINOv2.
+Loss: || v(x_t, t, z_S, c_R) - (z1 - eps) ||^2 with logit-normal t; c_R is replaced by learned null tokens with
+probability `cond_drop_prob` (for CFG).
 
 Writes to <output_dir>:
     checkpoints/step_*.pt   resumable state (model, EMA, optimizer, scaler, data position, RNG), every
@@ -27,16 +28,16 @@ import time
 from pathlib import Path
 
 import torch
-import yaml
-from torch.utils.data import DataLoader, Dataset, Subset
+from torch.utils.data import DataLoader, Subset
 
-from src.data.dataset import ColorizationDataset, find_image, read_image
-from src.models.flow.augment import augment_reference_gpu
+from src.data.train_images import TrainImages, dataset_ids
+from src.data.warp_gpu import augment_reference_gpu
 from src.models.flow.model import (FlowNetConfig, ReferenceEncoder, build_flow_net, euler_sample, flow_matching_loss,
                                    num_params, sample_t)
-from src.utils.checkpoint import CheckpointManager, EpochSampler
+from src.utils.checkpoint import CheckpointManager, EpochSampler, export_weights
+from src.utils.config import load_train_config
 from src.utils.ema import EMA
-from src.utils.image_io import save_png
+from src.utils.image_io import save_grid
 from src.utils.logging import CSVLogger
 from src.utils.registry import DEFAULT_DATASET, load_object
 from src.utils.seeding import seed_everything
@@ -66,29 +67,19 @@ DEFAULTS = {
 }
 
 
-class LatentPairs(Dataset):
-    """Training targets + the row of their cached latents. Only the target image is decoded here: the
-    sketch comes from the latent cache and the reference warp runs batched on the GPU
-    (src/models/flow/augment.py), so the 4 Kaggle CPUs no longer bottleneck training."""
+class LatentPairs(TrainImages):
+    """Target image (uint8 when read from disk) + the row of its cached latents; the sketch is only needed as a latent."""
 
     def __init__(self, base, row_of: dict[str, int]):
-        self.base, self.row_of = base, row_of
-        inner, self.indices = base, None
-        if isinstance(base, Subset):
-            inner, self.indices = base.dataset, list(base.indices)
-        self.fast = isinstance(inner, ColorizationDataset)
-        self.inner = inner
+        super().__init__(base)
+        self.row_of = row_of
 
-    def __len__(self) -> int:
-        return len(self.base)
+    def load(self, image_id: str) -> dict:
+        target = torch.from_numpy(self.read("reference", image_id)).permute(2, 0, 1).contiguous()
+        return {"row": self.row_of[image_id], "target": target}
 
-    def __getitem__(self, idx: int) -> dict:
-        if not self.fast:  # e.g. the list-based fake dataset in tests
-            x = self.base[idx]
-            return {"row": self.row_of[x["id"]], "target": x["target"]}
-        image_id = self.inner.ids[self.indices[idx] if self.indices is not None else idx]
-        img = read_image(find_image(self.inner.root, "reference", image_id), gray=False)
-        return {"row": self.row_of[image_id], "target": torch.from_numpy(img).permute(2, 0, 1).contiguous()}
+    def convert(self, sample: dict) -> dict:
+        return {"row": self.row_of[sample["id"]], "target": sample["target"]}
 
 
 def to_unit(x: torch.Tensor) -> torch.Tensor:
@@ -102,15 +93,6 @@ def load_latents(path: Path, device) -> tuple[dict[str, int], torch.Tensor, torc
     cache = torch.load(path, map_location="cpu", weights_only=False)
     row_of = {image_id: i for i, image_id in enumerate(cache["ids"])}
     return row_of, cache["sketch"].to(device), cache["target"].to(device)
-
-
-def dataset_ids(ds) -> list[str] | None:
-    """Ids without reading images: ColorizationDataset.ids, through a Subset if needed."""
-    if isinstance(ds, Subset):
-        ids = dataset_ids(ds.dataset)
-        return None if ids is None else [ids[i] for i in ds.indices]
-    ids = getattr(ds, "ids", None)
-    return list(ids) if ids is not None else None
 
 
 def check_ids(base, row_of: dict[str, int]) -> None:
@@ -157,9 +139,7 @@ class ValProbe:
             with torch.autocast(self.device.type, dtype=torch.float16, enabled=self.device.type == "cuda"):
                 z = euler_sample(net, noise, self.z_sketch, self.tokens, steps, guidance)
             outs.append(decode(self.vae, z).cpu())
-        cols = [self.sketch.repeat(1, 3, 1, 1), self.reference, *outs, self.target]
-        rows = [torch.cat([c[i] for c in cols], dim=2) for i in range(len(self.sketch))]
-        save_png(torch.cat(rows, dim=1), path)
+        save_grid([self.sketch.repeat(1, 3, 1, 1), self.reference, *outs, self.target], path)
 
 
 def main() -> None:
@@ -175,11 +155,7 @@ def main() -> None:
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
 
-    cfg = yaml.safe_load(args.config.read_text())
-    tcfg = {**DEFAULTS, **cfg.get("train", {})}
-    unknown = set(tcfg) - set(DEFAULTS)
-    if unknown:
-        raise ValueError(f"unknown train keys in {args.config}: {sorted(unknown)}")
+    cfg, tcfg = load_train_config(args.config, DEFAULTS)
     arch = FlowNetConfig.from_dict(cfg.get("arch", {}))
     out_dir = args.out or Path(tcfg["output_dir"])
     max_steps = args.max_steps or tcfg["max_steps"]
@@ -201,6 +177,10 @@ def main() -> None:
     ema = EMA(net, decay=tcfg["ema_decay"])
     optimizer = torch.optim.AdamW(net.parameters(), lr=tcfg["learning_rate"], weight_decay=tcfg["weight_decay"])
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+
+    def save() -> None:
+        ckpt.save(step, model=net, ema=ema, optimizer=optimizer, scaler=scaler, arch=arch.to_dict(),
+                  data=sampler.position())
 
     ckpt = CheckpointManager(out_dir / "checkpoints", every_minutes=tcfg["ckpt_every_min"], init_from=args.init_from)
     state = ckpt.load_latest(model=net, ema=ema, optimizer=optimizer, scaler=scaler)
@@ -277,17 +257,13 @@ def main() -> None:
             if out_of_time or step >= max_steps:
                 break
             if ckpt.due():
-                ckpt.save(step, model=net, ema=ema, optimizer=optimizer, scaler=scaler, arch=arch.to_dict(),
-                          data=sampler.position())
+                save()
         else:
             sampler.next_epoch()
 
-    ckpt.save(step, model=net, ema=ema, optimizer=optimizer, scaler=scaler, arch=arch.to_dict(),
-              data=sampler.position())
+    save()
     export = out_dir / "flow_ema.pt"
-    tmp = export.with_suffix(".pt.tmp")
-    torch.save({"arch": arch.to_dict(), "state_dict": ema.model.state_dict(), "step": step}, tmp)
-    tmp.replace(export)
+    export_weights(ema.model, arch.to_dict(), step, export)
     print(f"stopped at step {step} ({'time limit' if out_of_time else 'max steps'}); EMA weights -> {export}")
 
 

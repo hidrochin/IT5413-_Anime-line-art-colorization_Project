@@ -11,18 +11,20 @@ batch neighbours or the device (same convention as Models B and C).
 """
 
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, fields
+from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
+
+from src.utils.config import DictConfig
 
 SKETCH_CHANNELS = 1
 IMAGE_CHANNELS = 3
 
 
 @dataclass
-class GanNetConfig:
+class GanNetConfig(DictConfig):
     """Architecture, stored in every checkpoint so sampling rebuilds the same network."""
 
     ngf: int = 64          # generator width at the outermost level
@@ -32,17 +34,6 @@ class GanNetConfig:
     dropout: float = 0.5
     use_scft: bool = False       # dual sketch/ref encoders + SCFT cross-attention at 16x16
     spectral_norm: bool = False  # apply spectral normalization to PatchDiscriminator convs
-
-    @classmethod
-    def from_dict(cls, d: dict) -> "GanNetConfig":
-        known = {f.name for f in fields(cls)}
-        unknown = set(d) - known
-        if unknown:
-            raise ValueError(f"unknown GanNetConfig keys: {sorted(unknown)}")
-        return cls(**d)
-
-    def to_dict(self) -> dict:
-        return asdict(self)
 
 
 class SeededDropout(nn.Dropout):

@@ -8,7 +8,7 @@
     python -m scripts.train_gan --config configs/gan.yaml --limit 1000 --max-steps 2000 --out checkpoints/gan_smoke
 
 Per step: the loader decodes sketch + target only; the reference is the target re-warped on the GPU for the
-whole batch (src/models/flow/augment.py, same distribution as the shared src/data/warp.py, which is too slow
+whole batch (src/data/warp_gpu.py, same distribution as the shared src/data/warp.py, which is too slow
 on Kaggle's 4 vCPUs). Then one D step (LSGAN on [S; Y] vs [S; G(S,R)]) and one G step
 (LSGAN + lambda_l1 * L1 + lambda_vgg * VGG-19). Learning rate: constant, then linear to 0 from
 `lr_decay_start` to `max_steps` (pix2pix schedule).
@@ -31,22 +31,22 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-import yaml
-from torch.utils.data import DataLoader, Dataset, Subset
+from torch.utils.data import DataLoader, Subset
 
-from src.data.dataset import ColorizationDataset, find_image, read_image, to_tensor
+from src.data.dataset import to_tensor
 from src.data.sketch import normalize_sketch
+from src.data.train_images import TrainImages
+from src.data.warp_gpu import augment_reference_gpu
 from src.metrics.perceptual import LPIPS
-from src.models.flow.augment import augment_reference_gpu
-from src.models.gan.colorizer import dropout_generators
 from src.models.gan.losses import VGGPerceptualLoss, lsgan_d_loss, lsgan_g_loss
 from src.models.gan.networks import GanNetConfig, build_discriminator, build_generator, num_params, seeded_dropout
-from src.utils.checkpoint import CheckpointManager, EpochSampler
+from src.utils.checkpoint import CheckpointManager, EpochSampler, export_weights
+from src.utils.config import load_train_config
 from src.utils.ema import EMA
-from src.utils.image_io import save_png
+from src.utils.image_io import save_grid
 from src.utils.logging import CSVLogger
 from src.utils.registry import DEFAULT_DATASET, load_object
-from src.utils.seeding import seed_everything
+from src.utils.seeding import sample_generators, seed_everything
 
 DEFAULTS = {
     "output_dir": "checkpoints/gan",
@@ -71,29 +71,15 @@ DEFAULTS = {
 }
 
 
-class SketchTargetPairs(Dataset):
-    """Training sketch + target without building a reference (it is warped on the GPU). Falls back to the
-    wrapped dataset's own samples for anything that isn't a ColorizationDataset (e.g. the test fakes)."""
+class SketchTargetPairs(TrainImages):
+    """Sketch + target; the reference is warped from the target on the GPU."""
 
-    def __init__(self, base):
-        self.base = base
-        inner, self.indices = base, None
-        if isinstance(base, Subset):
-            inner, self.indices = base.dataset, list(base.indices)
-        self.fast = isinstance(inner, ColorizationDataset)
-        self.inner = inner
+    def load(self, image_id: str) -> dict:
+        sketch = normalize_sketch(self.read("sketch", image_id), self.inner.sketch_style)
+        return {"sketch": to_tensor(sketch), "target": to_tensor(self.read("reference", image_id))}
 
-    def __len__(self) -> int:
-        return len(self.base)
-
-    def __getitem__(self, idx: int) -> dict:
-        if not self.fast:
-            x = self.base[idx]
-            return {"sketch": x["sketch"], "target": x["target"]}
-        image_id = self.inner.ids[self.indices[idx] if self.indices is not None else idx]
-        sketch = read_image(find_image(self.inner.root, "sketch", image_id), gray=True)
-        target = read_image(find_image(self.inner.root, "reference", image_id), gray=False)
-        return {"sketch": to_tensor(normalize_sketch(sketch, self.inner.sketch_style)), "target": to_tensor(target)}
+    def convert(self, sample: dict) -> dict:
+        return {"sketch": sample["sketch"], "target": sample["target"]}
 
 
 def lr_at(step: int, base_lr: float, decay_start: int, max_steps: int) -> float:
@@ -118,7 +104,7 @@ class ValProbe:
         outs = []
         for k in range(0, len(self.sketch) if n is None else n, self.batch):
             s, r = self.sketch[k : k + self.batch], self.reference[k : k + self.batch]
-            with seeded_dropout(net, dropout_generators(len(s), seed)):
+            with seeded_dropout(net, sample_generators(len(s), seed)):
                 outs.append(net(s.to(self.device), r.to(self.device)).float().cpu())
         net.train()
         return torch.cat(outs)
@@ -132,14 +118,7 @@ class ValProbe:
         n = min(n, len(self.sketch))
         cols = [self.sketch[:n].repeat(1, 3, 1, 1), self.reference[:n], self.run(net, 0, n)[:n], self.run(net, 1, n)[:n],
                 self.target[:n]]
-        rows = [torch.cat([c[i] for c in cols], dim=2) for i in range(n)]
-        save_png(torch.cat(rows, dim=1), path)
-
-
-def export(net, arch: GanNetConfig, step: int, path: Path, **extra) -> None:
-    tmp = path.with_suffix(".pt.tmp")
-    torch.save({"arch": arch.to_dict(), "state_dict": net.state_dict(), "step": step, **extra}, tmp)
-    tmp.replace(path)
+        save_grid(cols, path)
 
 
 def main() -> None:
@@ -154,11 +133,7 @@ def main() -> None:
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
 
-    cfg = yaml.safe_load(args.config.read_text())
-    tcfg = {**DEFAULTS, **cfg.get("train", {})}
-    unknown = set(tcfg) - set(DEFAULTS)
-    if unknown:
-        raise ValueError(f"unknown train keys in {args.config}: {sorted(unknown)}")
+    cfg, tcfg = load_train_config(args.config, DEFAULTS)
     arch = GanNetConfig.from_dict(cfg.get("arch", {}))
     out_dir = args.out or Path(tcfg["output_dir"])
     max_steps = args.max_steps or tcfg["max_steps"]
@@ -272,7 +247,7 @@ def main() -> None:
                     val.grid(eval_g, out_dir / "samples" / f"step_{step:08d}.png")
                     if scores["val_lpips"] < best["val_lpips"]:
                         best = {"val_lpips": scores["val_lpips"], "step": step}
-                        export(eval_g, arch, step, out_dir / "gan_best.pt", val_lpips=scores["val_lpips"])
+                        export_weights(eval_g, arch.to_dict(), step, out_dir / "gan_best.pt", val_lpips=scores["val_lpips"])
                 log.log(step, **{k: sum(v) / len(v) for k, v in running.items()}, **scores, lr=lr,
                         it_s=round(it_s, 3))
                 running, t_last, steps_last = {}, now, step
@@ -285,7 +260,7 @@ def main() -> None:
             sampler.next_epoch()
 
     save()
-    export(ema.model if ema is not None else net_g, arch, step, out_dir / "gan_G.pt")
+    export_weights(ema.model if ema is not None else net_g, arch.to_dict(), step, out_dir / "gan_G.pt")
     print(f"stopped at step {step} ({'time limit' if out_of_time else 'max steps'}); last G -> {out_dir / 'gan_G.pt'}, "
           f"best val LPIPS {best['val_lpips']:.4f} at step {best['step']} -> {out_dir / 'gan_best.pt'}")
 

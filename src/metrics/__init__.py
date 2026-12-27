@@ -1,6 +1,6 @@
 """Metric library used by scripts/evaluate.py and scripts/tune_controlnet.py.
 
-Which metric is valid in which evaluation mode is defined once, here (CLAUDE.md "Experiments").
+Which metric is valid in which evaluation mode is defined once, in MODE_METRICS below.
 """
 
 PAIRED = ["psnr", "ssim", "ms_ssim", "lpips"]  # need ground truth -> self_ref only
