@@ -1,6 +1,6 @@
 """Reference agreement (cross-reference mode): Lab color-histogram distance and CLIP similarity.
 
-The face/hair mask is still an open question in CLAUDE.md. The default here treats the image's
+There is no face/hair segmentation. The foreground mask treats the image's
 border color as background and keeps pixels that differ from it by more than `mask_delta_e`;
 the same rule is applied to output and reference so the comparison stays symmetric.
 """

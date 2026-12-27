@@ -2,7 +2,7 @@
 # `model:` maps 1:1 to ControlNetConfig (src/models/controlnet/colorizer.py).
 name: controlnet
 
-# Sampling settings = the val tuning result (results/tune_controlnet_best.yaml, Kaggle v7, 25 Nov), so
+# Sampling settings = the val tuning result (scripts/tune_controlnet.py), so
 # train_lora.py trains under the same conditioning that controlnet / controlnet_lora are sampled with.
 model:
   base_model: stable-diffusion-v1-5/stable-diffusion-v1-5
@@ -35,8 +35,8 @@ tune:
   grid:
     base_model:
       - stable-diffusion-v1-5/stable-diffusion-v1-5
-      # - <anime SD1.5 base in diffusers format>  # add one here; pick on val (CLAUDE.md open question)
-    # Reference check on 8 val images (results/check_controlnet.csv, after the batch-leak fix): own-reference
+      # - <anime SD1.5 base in diffusers format>  # not tried
+    # Reference check on 8 val images (scripts/check_controlnet.py): own-reference
     # color match 0.50 (base) vs 0.75 (Plus) at scale 0.6, chance 0.125. Too few images to decide by hand.
     ip_adapter_weight: [ip-adapter_sd15.bin, ip-adapter-plus_sd15.bin]
     ip_adapter_scale: [0.4, 0.6, 0.8, 1.0]

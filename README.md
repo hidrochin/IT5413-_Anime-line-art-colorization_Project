@@ -1,221 +1,162 @@
 # Reference-Based Anime Line-Art Colorization
 
-A controlled comparison of a GAN, a diffusion-type model trained from scratch, and a large pretrained
-diffusion model on the same task, data, and metrics: given a line-art sketch and a color reference
-image of the same character, color the sketch so it matches the reference.
+Given a line-art sketch and a color reference image of the same character, color the sketch so that it matches the
+reference. This repo compares three kinds of generative model on the same data, splits, seeds and metrics:
 
-**Status (26 Dec 2026): all training, sampling and scoring is finished.** Every model ran on Kaggle T4 GPUs, and the
-shared `scripts/evaluate.py` scored its test outputs in all three test modes (5 seeds each):
+| Name | Model | Trained on our data | Code |
+| --- | --- | --- | --- |
+| **GAN** (`gan`) | Model A: pix2pix U-Net + PatchGAN, reference as extra input channels | from scratch | `src/models/gan/` |
+| **GAN+SCFT** (`gan_scft`) | Model A with SCFT cross-attention, spectral norm and EMA | from scratch | `src/models/gan/` |
+| **Flow** (`flow`) | Model B: latent flow matching, cross-attention on DINOv2 reference tokens | from scratch | `src/models/flow/` |
+| **SD** (`controlnet`) | Model C: Stable Diffusion 1.5 + ControlNet (line art) + IP-Adapter | no (zero-shot) | `src/models/controlnet/` |
+| **SD+LoRA** (`controlnet_lora`) | Model C with a rank-8 LoRA | LoRA only | `src/models/controlnet/` |
 
-- **Model A** (GAN): 60,000 training steps (`gan`), a no-dropout ablation (`gan_nodrop`), and an SCFT cross-attention
-  + SpectralNorm + EMA variant (`gan_scft`, best val LPIPS at step 38k; see
-  [`docs/model_a_progress.md`](docs/model_a_progress.md)).
-- **Model B** (flow matching): 120k training steps; sweeps over sampling steps (RQ2) and CFG weight (RQ1).
-- **Model C** (SD1.5 + ControlNet + IP-Adapter): tuned on val, zero-shot and with a rank-8 LoRA; an IP-Adapter scale
-  sweep (RQ1) and a sampling-steps sweep (RQ2).
+Course project for IT5413, Generative Models for Computer Vision (Group 5). The original design, with losses,
+hyper-parameters and references, is in [`docs/design.md`](docs/design.md); where it differs from this README, the
+README describes what was built.
 
-Main findings (self_ref = the reference is a warped copy of the ground truth; cross_ref = another drawing of an unseen
-character):
+## Results
 
-| | self_ref PSNR ↑ | MS-SSIM ↑ | LPIPS ↓ | FID ↓ | cross_ref FID ↓ | CLIP ↑ | s/image (T4) |
+Test sets: 579 images (`self_ref`) and 600 images of 40 unseen characters (`cross_ref`), 5 seeds each, 256×256, speed on
+a Kaggle T4. In `self_ref` the reference is a warped copy of the ground truth; in `cross_ref` it is another drawing of
+the same character, so there is no ground truth to compare with.
+
+| | self_ref PSNR ↑ | MS-SSIM ↑ | LPIPS ↓ | FID ↓ | cross_ref FID ↓ | CLIP ↑ | s/image |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | GAN | 20.82 | 0.862 | 0.132 | 31.9 | 78.9 | 0.766 | 0.006 |
 | GAN+SCFT | **22.92** | **0.920** | **0.083** | **23.4** | 69.1 | 0.780 | 0.008 |
 | Flow | 20.38 | 0.881 | 0.114 | 24.3 | **62.2** | 0.842 | 0.39 |
-| SD (zero-shot) | 11.71 | 0.567 | 0.299 | 53.1 | 71.9 | 0.814 | 2.45 |
+| SD | 11.71 | 0.567 | 0.299 | 53.1 | 71.9 | 0.814 | 2.45 |
 | SD+LoRA | 16.05 | 0.755 | 0.201 | 51.5 | 62.6 | **0.851** | 2.37 |
 
-- **Fidelity:** GAN+SCFT wins with a warped copy of the drawing. With a new drawing, Flow and SD+LoRA are best on FID
-  (a tie), and SD+LoRA is best on CLIP.
-- **Diversity (RQ1):** at the same LPIPS as GAN (≈ 0.13), Flow (w = 4) is 3.8× more varied (95% bootstrap interval
-  3.63–3.95).
-- **Speed (RQ2):** Flow reaches its best LPIPS at 4–8 Euler steps; SD is flat from 4 steps.
-- **Pretrained vs task-trained (RQ3):** Flow is more faithful than SD at about 1/6 of the time. The systems differ in
-  more than pretraining.
-- **User study:** a pilot with 1 rater only, so it supports no claim.
+- **Fidelity:** GAN+SCFT is best when the reference is a warped copy of the drawing. With a new drawing, Flow and SD+LoRA
+  are best on FID (a tie), and SD+LoRA is best on CLIP similarity.
+- **Diversity (RQ1):** at the same LPIPS as GAN (≈ 0.13), Flow (guidance w = 4) is 3.8× more varied across seeds (95%
+  bootstrap interval 3.63–3.95).
+- **Speed (RQ2):** Flow reaches its best LPIPS at 4–8 sampling steps; SD is flat from 4 steps.
+- **Pretrained vs task-trained (RQ3):** Flow is more faithful than SD at about 1/6 of the time. The systems also differ in
+  size, resolution and reference encoder, so this is not a test of pretraining alone.
 
-Result tables: [`results/table_self_ref.md`](results/table_self_ref.md),
-[`table_cross_ref.md`](results/table_cross_ref.md), [`table_shuffled_ref.md`](results/table_shuffled_ref.md).
-Figures are in [`results/figures/`](results/figures/): diversity vs fidelity, quality vs steps, sample grids. Bootstrap
-intervals: [`results/bootstrap_self_ref.csv`](results/bootstrap_self_ref.csv). Training logs:
-`results/{gan,gan_scft,flow,controlnet_lora}_train_log.csv`.
+**Limitations.** The test set is 579 random AnimeDiffusion originals, not the official test list, so the numbers are not
+directly comparable with published ones. Not run: training without the reference warp, CLIP instead of DINOv2 as reference
+encoder, an anime SD1.5 base, and a LoRA rank sweep. The user study was a pilot with one rater and supports no claim.
 
-Not run (limitations): the no-warp ablation, CLIP vs DINOv2 as the reference encoder, an anime SD1.5 base, and a LoRA
-rank sweep. See
-[`Reference-Based Anime Line-Art Colorization.md`](<Reference-Based Anime Line-Art Colorization.md>) for the full
-design document — task definition, dataset, model architectures, evaluation plan, task assignment, and timeline.
+Result files, generated images and trained weights are not in the repo; the steps below produce them.
 
-## Using the dataset
+## Setup
 
-The full dataset lives on Kaggle as the output of the private notebook
-[`hydrochii/anime-colorization-data`](https://www.kaggle.com/code/hydrochii/anime-colorization-data)
-(version 3, run on 27 Oct 2026). It downloaded the Hugging Face mirror
-`ComputerVisionAnimeProject/AnimeFaceColorization` once, made the splits, and saved everything as the
-notebook's output. You never need to download the mirror again.
+Local (Python 3.10+, [uv](https://docs.astral.sh/uv/)); the tests use fake data and download nothing:
 
-**Access:** the notebook is private. Send your Kaggle username to the notebook owner, who adds you under
-*Share → Collaborators*. After that it shows up when you add inputs to your own notebooks.
+```bash
+git clone https://github.com/hidrochin/IT5413-_Anime-line-art-colorization_Project.git
+cd IT5413-_Anime-line-art-colorization_Project
+uv sync
+uv run pytest -q
+```
 
-### What is in the output
+On Kaggle, the notebooks install `requirements.txt`, which leaves out torch so that Kaggle's CUDA build is kept.
 
-| File | What it is |
-| --- | --- |
-| `AnimeFaceColorization.tar` | The whole mirror (8.6 GB, uncompressed tar): `sketch/<group>/…` and `reference/<group>/…`, 256×256 |
-| `splits/train.txt`, `val.txt`, `test.txt`, `test_cross.txt` | Image ids per split |
-| `splits/cross_ref_pairs.csv`, `shuffled_ref_pairs.csv` | Which reference goes with which sketch in `cross_ref` / `shuffled_ref` mode |
-| `stats.txt`, `previews/*.png` | Dataset counts, and sketch / target / reference grids for each mode |
+## Data
 
-What the data contains:
-
-| | Count |
-| --- | --- |
-| Sketch–color pairs | 106,134 in 30,752 groups (a group is one folder) |
-| AnimeDiffusion groups | 30,579 (each: 1 original drawing + 2 deformed copies) |
-| moeimouto characters | 173 (14,397 drawings; 32–161 per character, median 80) |
-
-The splits (made by `scripts/make_splits.py` with a fixed seed; never regenerate them yourself):
+Source: the Hugging Face mirror
+[AnimeFaceColorization](https://huggingface.co/datasets/ComputerVisionAnimeProject/AnimeFaceColorization) (8.4 GB,
+106,134 sketch–color pairs, 256×256).
 
 | Split | Images | Used for |
 | --- | --- | --- |
-| `train` | 98,123 (29,133 groups, deformed copies included) | Training |
-| `val` | 1,000 | All tuning and checkpoint selection |
-| `test` | 579 AnimeDiffusion originals | `self_ref` and `shuffled_ref` evaluation |
-| `test_cross` | 600 (40 held-out moeimouto characters × 15 drawings) | `cross_ref` evaluation |
+| `train` | 98,123 | training |
+| `val` | 1,000 | all tuning and checkpoint selection |
+| `test` | 579 | `self_ref` and `shuffled_ref` (reference = another test image) |
+| `test_cross` | 600 (40 characters × 15 drawings) | `cross_ref` |
 
-A whole group always stays in one split, so deformed copies of a test image never appear in training,
-and none of the 40 `test_cross` characters is in training.
+The splits and reference pairs are committed in [`splits/`](splits/). **Use them as they are**: regenerating them changes
+the test set. Deformed copies of a test image and the 40 `test_cross` characters never appear in training.
 
-`test` holds 579 randomly chosen AnimeDiffusion originals, not the official AnimeDiffusion test list (we
-do not have it yet). When it arrives the splits are remade once with `--test-ids` and the team is told.
+All code loads data through `build_dataset(split, mode)` in `src/data`, which also applies the same sketch clean-up for
+every model. It reads two environment variables, which must be set before importing `src`:
 
-### In a Kaggle notebook
+- `ANIME_DATA_ROOT`: folder holding `sketch/` and `reference/` (default `data/AnimeFaceColorization`)
+- `ANIME_SPLITS_DIR`: folder with the splits (default `splits`)
 
-1. In the notebook editor: *Add Input → Notebooks →* search `anime-colorization-data` → *Add*.
-2. Turn on *Internet* (needed for `git clone` and `pip`).
-3. Run this setup cell first:
+## Reproduce on Kaggle
 
-```python
-import glob, os
+Everything was trained and scored on free Kaggle T4 GPUs. Import the notebooks from [`notebooks/`](notebooks/) and turn
+Internet on.
 
-!git clone -q -b main https://github.com/hidrochin/IT5413-_Anime-line-art-colorization_Project.git /kaggle/working/repo
-%cd /kaggle/working/repo
-!pip install -q -r requirements.txt
+1. **Data (CPU, once).** Run `data_kaggle.ipynb` with a Kaggle secret `HF_TOKEN` (a Hugging Face read token). Its output
+   holds the dataset as one tar file plus the splits.
+2. **Models (GPU T4).** Attach the data notebook's output to each notebook below. The first code cell has `RUN_*`
+   switches and a table saying which ones to turn on for each session.
+3. **Continue long jobs.** Kaggle stops a session after 12 hours. Attach the notebook's own previous version as an input
+   and run it again: training resumes from its checkpoint and finished steps are skipped.
 
-# Unpack the data to /kaggle/temp (not saved with the notebook, so it does not fill your output).
-TAR = glob.glob("/kaggle/input/**/AnimeFaceColorization.tar", recursive=True)[0]
-!mkdir -p /kaggle/temp && tar -xf {TAR} -C /kaggle/temp
-os.environ["ANIME_DATA_ROOT"] = "/kaggle/temp/AnimeFaceColorization"
-os.environ["ANIME_SPLITS_DIR"] = os.path.join(os.path.dirname(TAR), "splits")
-```
-
-Set the two environment variables **before** importing anything from `src`: the loader reads them at
-import time. They are also passed on to `!python -m scripts.…` commands run from the same notebook.
-`ANIME_SPLITS_DIR` points at the splits in the attached output. The same files are committed in `splits/`,
-which is used when the variable is not set.
-
-### Loading samples
-
-Every script and model uses the same loader, `build_dataset(split, mode)`:
-
-```python
-from src.data import build_dataset
-
-train = build_dataset("train", "train")      # reference = target with a random warp + flip + crop
-val = build_dataset("val", "self_ref")       # fixed warp per image: use for validation
-test = build_dataset("test", "self_ref")     # also "shuffled_ref"; test_cross uses "cross_ref"
-
-x = train[0]
-# x["id"]: str; x["sketch"]: (1,256,256); x["target"]: (3,256,256); x["reference"]: (3,256,256); all in [-1, 1]
-```
-
-Wrap it in a normal `torch.utils.data.DataLoader`. Every sketch already goes through the shared clean-up
-(black lines on white, `src/data/sketch.py`), so do not add your own. To see what the loader returns:
-`python -m scripts.preview_dataset --split train --mode train`.
-
-### Working locally
-
-Do not download the 8.6 GB tar to your laptop. For smoke tests, download a few folders of the mirror into
-`data/AnimeFaceColorization/` (the default data root) and run against them, or run `uv run pytest -q`, which
-uses fake data and downloads nothing.
-
-## At a glance
-
-| | |
-| --- | --- |
-| Task | Line-art sketch + color reference → colored anime face |
-| Data | [AnimeFaceColorization (Hugging Face mirror)](https://huggingface.co/datasets/ComputerVisionAnimeProject/AnimeFaceColorization), 256×256; the committed splits in `splits/` (see [Using the dataset](#using-the-dataset)) |
-| Model A | Reference-conditioned pix2pix GAN, trained from scratch |
-| Model B | Latent flow-matching model with DINOv2 reference cross-attention, trained from scratch |
-| Model C | Stable Diffusion 1.5 + ControlNet (line-art) + IP-Adapter, pretrained, zero-shot / optional LoRA |
-| Main question | Do diffusion-type models trade fidelity for diversity better than a GAN? |
-| Compute | Free Kaggle T4 GPUs, 3 team members |
-
-## Running the models on Kaggle
-
-Each model has one entry notebook. All of them clone this repo, attach the data notebook's output as shown above,
-train with the shared loader on the committed splits, write test outputs with `scripts/sample.py` and score them
-with `scripts/evaluate.py`.
-
-| Notebook | Model | Main steps |
+| Notebook | Model | Training time (T4) |
 | --- | --- | --- |
-| [`notebooks/data_kaggle.ipynb`](notebooks/data_kaggle.ipynb) | – | Download the mirror once, make splits + pair files + previews (CPU) |
-| [`notebooks/gan_kaggle.ipynb`](notebooks/gan_kaggle.ipynb) | A | Smoke run → `scripts/train_gan.py` (`configs/gan.yaml`, `configs/gan_scft.yaml`) → sample with dropout on, plus the `gan_nodrop` ablation |
-| [`notebooks/flow_kaggle.ipynb`](notebooks/flow_kaggle.ipynb) | B | Latent cache + VAE ceiling → `scripts/train_flow.py` (`configs/flow.yaml`) → sample, steps sweep, CFG-weight sweep |
-| [`notebooks/controlnet_kaggle.ipynb`](notebooks/controlnet_kaggle.ipynb) | C | Reference check → tuning on val → sample; LoRA training (`scripts/train_lora.py`); IP-Adapter scale sweep |
+| `gan_kaggle.ipynb` with `MODEL = "gan"` | GAN | 7.5 h (60k steps) |
+| `gan_kaggle.ipynb` with `MODEL = "gan_scft"` | GAN+SCFT | 8.4 h (60k steps) |
+| `flow_kaggle.ipynb` | Flow | 120k steps over 6 sessions |
+| `controlnet_kaggle.ipynb` | SD and SD+LoRA | LoRA: 6 h (6k steps) |
+| `rescore_kaggle.ipynb` (CPU) | per-image scores for the bootstrap intervals | – |
 
-How a notebook is used:
+## Run the scripts directly
 
-- The first code cell has `RUN_*` switches; each Kaggle session turns on only the steps it needs.
-- Long jobs run over several sessions. To continue, attach the notebook's own previous version as an input:
-  training resumes from its checkpoints, and existing `outputs/` and `results/` are copied in. Every step
-  skips work whose files already exist.
-- Only runs with a complete set of PNGs (every test id × 5 seeds) are scored. Copy the new
-  `results/*.csv` (and a few sample grids) into the repo and commit them. Never commit checkpoints or
-  generated images.
+The notebooks only call these scripts. Run them from the repo root (each has `--help`); training and sampling need a GPU.
 
-The same scripts run locally from the repo root as `python -m scripts.<name>` (each has `--help`).
+```bash
+# Train
+python -m scripts.train_gan --config configs/gan.yaml            # or configs/gan_scft.yaml
+python -m scripts.cache_latents --splits train val               # once, before train_flow
+python -m scripts.train_flow --config configs/flow.yaml
+python -m scripts.tune_controlnet --config configs/controlnet.yaml   # optional: the config already holds the result
+python -m scripts.train_lora --config configs/controlnet.yaml
+
+# Sample: outputs/<run>/<mode>/<id>_s<seed>.png and results/speed.csv
+python -m scripts.sample --config configs/gan.yaml --mode self_ref cross_ref shuffled_ref
+python -m scripts.sample --config configs/flow.yaml --mode self_ref --steps 8
+python -m scripts.sample --config configs/controlnet.yaml --model controlnet_lora --mode self_ref \
+    --set lora_path=checkpoints/controlnet_lora/lora
+
+# Score: results/<run>_<mode>.csv
+python -m scripts.export_eval_assets --out data/eval             # once: ground truth, sketches, references
+python -m scripts.evaluate --model gan --mode self_ref --per-image results/per_image/gan_self_ref.csv
+
+# Tables and figures, from the CSVs in results/
+python -m scripts.make_results_table --mode self_ref --models gan gan_scft flow controlnet controlnet_lora
+python -m scripts.plot_diversity_fidelity --series gan "flow_w*" "controlnet_ip*"
+python -m scripts.plot_quality_vs_steps --series "flow_steps*" "controlnet_steps*"
+python -m scripts.bootstrap_ci --help
+```
+
+## How the comparison is kept fair
+
+- Every model gets the same sketch, the same reference and the same seeds (`src/utils/seeding.py`), and outputs 256×256.
+  SD works at 512 px inside, with one fixed resize in and out.
+- Every model implements one interface, `Colorizer.colorize(sketch, reference, seed, steps)` (`src/colorizer.py`), and is
+  sampled by the same script.
+- `scripts/evaluate.py` scores PNG files only and never imports model code.
+- Tuning and checkpoint selection use `val`, never the test sets.
 
 ## Repository structure
 
 ```text
-.
-├── README.md
-├── pyproject.toml, uv.lock     # local environment (uv sync)
-├── requirements.txt            # Kaggle environment (leaves torch/torchvision to Kaggle)
-├── configs/                    # gan.yaml, flow.yaml, controlnet.yaml
-├── splits/                     # train/val/test/test_cross.txt, cross_ref_pairs.csv, shuffled_ref_pairs.csv
-├── src/
-│   ├── data/                   # build_dataset, TPS warp, sketch clean-up
-│   ├── models/
-│   │   ├── gan/                # Model A
-│   │   ├── flow/               # Model B
-│   │   └── controlnet/         # Model C
-│   ├── metrics/                # pixel, LPIPS/diversity, edge-F1, Lab/CLIP, FID/KID/FD-DINOv2
-│   ├── colorizer.py            # shared Colorizer interface
-│   └── utils/                  # checkpointing, EMA, logging, seeding, VAE
-├── scripts/
-│   ├── make_splits.py, make_pairs.py, preview_dataset.py
-│   ├── train_gan.py, cache_latents.py, train_flow.py, tune_controlnet.py, train_lora.py
-│   ├── sample.py               # writes outputs/<model>/<mode>/<id>_s<seed>.png + results/speed.csv
-│   ├── evaluate.py             # all metrics -> results/<model>_<mode>.csv
-│   └── make_results_table.py, plot_*.py, build_user_study.py, analyze_user_study.py
-├── notebooks/                  # Kaggle entry notebooks (data + one per model)
-├── tests/                      # unit tests with fake data (uv run pytest -q)
-├── results/                    # CSV tables and figures (committed)
-└── outputs/                    # generated images (not committed)
+configs/     one YAML per model: gan, gan_scft, flow, controlnet
+splits/      image ids per split and reference pairs
+src/
+  colorizer.py   shared model interface
+  data/          dataset, sketch clean-up, reference warp (CPU for evaluation, GPU for training)
+  models/        gan, flow, controlnet
+  metrics/       PSNR/SSIM, LPIPS and diversity, edge-F1, Lab color distance, CLIP, FID/KID/FD-DINOv2
+  utils/         configs, checkpoints, EMA, seeding, logging, image I/O, VAE
+scripts/     training, sampling, scoring, tables, plots, user study
+notebooks/   Kaggle entry points
+tests/       unit tests on fake data
+docs/        original design document
 ```
 
 ## Team
 
-Each member owns one model end to end plus one shared technical component:
-
-| Member | Model | Shared component |
+| Member | Model | Shared part |
 | --- | --- | --- |
-| Member 1 | Model A — Reference GAN | Data pipeline (download, splits, augmented self-reference) |
-| Member 2 | Model B — Latent flow matching | Latent caching + sampling harness |
-| Member 3 | Model C — SD1.5 + ControlNet + IP-Adapter | Evaluation script + plots |
-
-## References
-
-The full reading list (task/data, model, and evaluation papers) is in Section 12 of the design
-document.
+| Member 1 | Model A: GAN, GAN+SCFT | Data pipeline |
+| Member 2 | Model B: Flow | Latent caching and sampling |
+| Member 3 | Model C: SD, SD+LoRA | Evaluation and plots |

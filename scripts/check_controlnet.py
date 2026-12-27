@@ -10,7 +10,7 @@ Prints, and appends to results/check_controlnet.csv:
     match           the same with the IP-Adapter on (configured scale)
     match_swapped   references rolled by one image: how often the output is closest to the reference it was
                     *given* (not its own ground truth). Chance level for the three match rates is 1/n.
-Grid (results/figures/check_controlnet_<name>.jpg, half size, small enough to commit), one row per image:
+Grid (results/figures/check_controlnet_<name>.jpg, half size), one row per image:
     sketch | reference | IP off | IP on | swapped reference | output with it | ground truth
 """
 
